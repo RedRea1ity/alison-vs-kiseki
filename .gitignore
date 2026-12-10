@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# PyInstaller build artifacts (published via GitHub Releases)
+build/
+dist/
+*.spec
+
+# Android build artifacts & private signing keystore (NEVER commit keystores!)
+dist_apk/
+android/keystore/
+android/build_work/
+android/shared_assets/dict_mini.tsv
+*.jks
+*.keystore
+*.apk
+
+# Temp / OS
+_selftest.json
+.DS_Store
+Thumbs.db

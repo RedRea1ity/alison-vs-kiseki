@@ -1,0 +1,340 @@
+"""Automated tests for kiseki_core, LLM fallback, config persistence, and hotkeys."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import io
+import json
+import sys
+
+import pytest
+
+from kiseki_core import (
+    DEFAULT_HOTKEY_CYCLE_LEVEL,
+    DEFAULT_HOTKEY_TRANSFORM,
+    DEFAULT_HOTKEY_UNDO,
+    KisekiConfig,
+    KisekiEngine,
+    get_app_dir,
+    get_resource_path,
+    is_already_kiseki,
+    load_config,
+    save_config,
+    transform_auto,
+)
+from kiseki_core.presets import CATCHPHRASES_CN, RIDDLE_CLOSERS, TRAILS_FACTION_TERMS
+from kiseki_tray.hotkeys import (
+    MOD_ALT,
+    MOD_CONTROL,
+    MOD_SHIFT,
+    WM_HOTKEY,
+    _Win32HotkeyEventFilter,
+    normalize_shortcut,
+    parse_shortcut,
+)
+
+
+def test_scene_detection_across_five_recipes():
+    engine = KisekiEngine()
+    assert engine.detect_scene("好久没见，你还好吗？") == "greeting"
+    assert engine.detect_scene("让产品部和工程部下周把方案定下来。") == "work"
+    assert engine.detect_scene("今天天气不错。") == "casual"
+    assert engine.detect_scene("好的") == "brushoff"
+    assert engine.detect_scene("凭什么不把话说清楚？") == "confrontation"
+
+
+def test_roll_call_only_on_multiple_parties_without_fake_trails_factions():
+    engine = KisekiEngine()
+
+    work_res = engine.transform("让产品部和工程部下周把方案定下来。", seed=42)
+    assert "产品部" in work_res.parties
+    assert "工程部" in work_res.parties
+    assert "报菜名" in work_res.elements_used
+    assert "产品部、工程部" in work_res.transformed
+    for faction in TRAILS_FACTION_TERMS:
+        assert faction not in work_res.transformed
+
+    people_res = engine.transform(
+        "张三和李四都出差了，王五说要等他俩回来再拍板。", seed=12
+    )
+    assert len(people_res.parties) >= 2
+    assert "张三" in people_res.parties
+    assert "李四" in people_res.parties
+    assert "报菜名" in people_res.elements_used
+    for faction in TRAILS_FACTION_TERMS:
+        assert faction not in people_res.transformed
+
+    single_res = engine.transform("今天天气不错。", seed=7)
+    assert len(single_res.parties) < 2
+    assert "报菜名" not in single_res.elements_used
+
+
+def test_preserve_chat_tokens_urls_mentions_emojis():
+    engine = KisekiEngine()
+    text = (
+        "@张三 你看看这个链接 https://example.com/test?id=1205\n"
+        "兄弟你昨晚在群里发的那段话差点把我CPU干烧了 [捂脸] 😂"
+    )
+    res = engine.transform(text, level="standard", seed=9)
+    assert "@张三" in res.transformed
+    assert "https://example.com/test?id=1205" in res.transformed
+    assert "[捂脸]" in res.transformed
+    assert "😂" in res.transformed
+
+
+def test_anti_repetition_on_multi_paragraph_input():
+    engine = KisekiEngine()
+    multi = (
+        "产品部和工程部还在争论这个季度的方案。\n"
+        "昨天会议室里的气氛有点紧张，大家其实都有各自的想法。\n"
+        "王五说下周还要再开一次评审会，才能最后定下来。\n"
+        "总之先这样吧。"
+    )
+    res = engine.transform(multi, level="standard", allow_japanese=False, seed=21)
+    paras = [p.strip() for p in res.transformed.split("\n\n") if p.strip()]
+    assert len(paras) == 4
+    # Catchphrases and closers should not repeat consecutively
+    for cp in CATCHPHRASES_CN:
+        assert res.transformed.count(cp) <= 1
+    for closer in RIDDLE_CLOSERS:
+        assert res.transformed.count(closer) <= 1
+
+
+def test_seed_reproducibility_and_short_input_non_empty():
+    engine = KisekiEngine()
+    text = "兄弟你昨晚在群里发的那段话差点把我CPU干烧了 [捂脸]"
+    r1 = engine.transform(text, level="standard", seed=2026)
+    r2 = engine.transform(text, level="standard", seed=2026)
+    assert r1.transformed == r2.transformed
+    assert r1.scene == r2.scene
+
+    for short in ("好的", "在吗", "吃饭"):
+        res = engine.transform(short, level="standard", seed=1)
+        assert res.transformed != short
+        assert len(res.transformed) > len(short)
+
+
+def test_allow_japanese_toggle():
+    engine = KisekiEngine()
+    for seed in range(1, 30):
+        res = engine.transform(
+            "让产品部和工程部下周把方案定下来。",
+            level="abyss",
+            allow_japanese=False,
+            seed=seed,
+        )
+        assert "まさか" not in res.transformed
+        assert "いや、" not in res.transformed
+        assert "なるほど" not in res.transformed
+
+
+def test_is_already_kiseki_detection():
+    sample = (
+        "台面上确实不错；真正在动的，是台面下那阵风。"
+        "现在还不是说的时候，没有那个必要，那个人早有安排。"
+    )
+    assert is_already_kiseki(sample)
+    assert not is_already_kiseki("兄弟晚上吃火锅吗")
+
+
+def test_fallback_tokenizer_path(monkeypatch):
+    import kiseki_core.engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_try_import_jieba_posseg", lambda: None)
+    engine = KisekiEngine(use_jieba=True)
+    assert engine.backend_name == "fallback"
+
+    res = engine.transform("让产品部和工程部下周把方案定下来。", seed=5)
+    assert "产品部" in res.parties
+    assert "工程部" in res.parties
+    assert res.transformed != "让产品部和工程部下周把方案定下来。"
+
+
+def test_llm_mocked_success_and_clean_fallback(monkeypatch):
+    import urllib.request
+
+    engine = KisekiEngine()
+    cfg = KisekiConfig(
+        engine_mode="llm_with_fallback",
+        llm_base_url="https://mock.local/v1",
+        llm_api_key="sk-test-key",
+        llm_model="mock-model",
+    )
+
+    class _MockResponse:
+        def __init__(self, payload: dict) -> None:
+            self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=15.0: _MockResponse(
+            {"choices": [{"message": {"content": "呵呵……台面上的答案，早就写在那里了。"}}]}
+        ),
+    )
+    ok_res = transform_auto("今天天气不错。", engine, cfg, seed=1)
+    assert ok_res.mode == "llm"
+    assert ok_res.transformed == "呵呵……台面上的答案，早就写在那里了。"
+
+    # Missing key should gracefully fall back to local engine
+    cfg_no_key = KisekiConfig(engine_mode="llm_with_fallback", llm_api_key="")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("KISEKI_API_KEY", raising=False)
+    fb_res = transform_auto("今天天气不错。", engine, cfg_no_key, seed=1)
+    assert fb_res.mode == "llm_fallback_local"
+    assert fb_res.error is not None
+    assert "台面" in fb_res.transformed or "原来如此" in fb_res.transformed
+
+
+def test_config_roundtrip_and_non_conflicting_defaults(tmp_path):
+    cfg_file = tmp_path / "config.json"
+    cfg = KisekiConfig()
+    assert cfg.hotkey_transform == DEFAULT_HOTKEY_TRANSFORM
+    assert cfg.hotkey_cycle_level == DEFAULT_HOTKEY_CYCLE_LEVEL
+    assert cfg.hotkey_undo == DEFAULT_HOTKEY_UNDO
+    # Must not clash with Alison defaults (Alt+Shift+E/C/Z)
+    assert cfg.hotkey_transform != "Alt+Shift+E"
+    assert cfg.hotkey_cycle_level != "Alt+Shift+C"
+    assert cfg.hotkey_undo != "Alt+Shift+Z"
+
+    cfg.level = "abyss"
+    cfg.scene = "work"
+    cfg.llm_timeout = 999.0  # should clamp to 60.0
+    save_config(cfg, cfg_file)
+
+    loaded = load_config(cfg_file)
+    assert loaded.level == "abyss"
+    assert loaded.scene == "work"
+    assert loaded.llm_timeout == 60.0
+
+    cfg_file.write_text("{broken-json", encoding="utf-8")
+    fallback = load_config(cfg_file)
+    assert fallback.level == "standard"
+    assert fallback.scene == "auto"
+
+
+def test_hotkey_shortcut_parsing_and_win32_filter():
+    mods, vk = parse_shortcut("alt+shift+k")
+    assert mods == (MOD_ALT | MOD_SHIFT)
+    assert vk == ord("K")
+    assert normalize_shortcut("shift + ctrl + k") == "Ctrl+Shift+K"
+
+    for bad in ("", "Ctrl+", "K", "Ctrl+UnknownKey", "Ctrl+A+B"):
+        with pytest.raises(ValueError):
+            parse_shortcut(bad)
+
+    if sys.platform != "win32":
+        pytest.skip("Win32-specific native event filter test")
+
+    received: list[int] = []
+
+    def on_id(hotkey_id: int) -> bool:
+        received.append(hotkey_id)
+        return hotkey_id == 0x4B53
+
+    flt = _Win32HotkeyEventFilter(on_id)
+    msg = ctypes.wintypes.MSG()
+    msg.message = WM_HOTKEY
+    msg.wParam = 0x4B53
+    handled, result = flt.nativeEventFilter(
+        b"windows_generic_MSG", ctypes.addressof(msg)
+    )
+    assert handled is True
+    assert result == 0
+    assert received == [0x4B53]
+
+    other_msg = ctypes.wintypes.MSG()
+    other_msg.message = 0x000F
+    handled2, result2 = flt.nativeEventFilter(
+        b"windows_generic_MSG", ctypes.addressof(other_msg)
+    )
+    assert handled2 is False
+    assert result2 == 0
+
+
+def test_frozen_paths_and_bundled_icon(monkeypatch, tmp_path):
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    from kiseki_tray.icons import create_tray_icon
+
+    # Unfrozen resolves to repo root
+    assert get_resource_path("assets/app.png").exists()
+    assert get_resource_path("assets/app.ico").exists()
+
+    # Frozen resolves config beside sys.executable and resources inside _MEIPASS
+    fake_exe = tmp_path / "portable" / "轨言轨语生成器.exe"
+    fake_meipass = tmp_path / "_MEI12345"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    monkeypatch.setattr(sys, "_MEIPASS", str(fake_meipass), raising=False)
+
+    assert get_app_dir() == fake_exe.resolve().parent
+    assert get_resource_path("assets/app.png") == Path(fake_meipass) / "assets/app.png"
+
+    monkeypatch.delattr(sys, "_MEIPASS")
+    monkeypatch.delattr(sys, "frozen")
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    _app = QApplication.instance() or QApplication([])
+    for mode in ("normal", "watching", "flash", "working"):
+        icon = create_tray_icon(mode)
+        assert not icon.isNull()
+
+
+def test_dual_track_updater_semver_and_mocked_releases(monkeypatch):
+    import urllib.request
+    from kiseki_core import check_for_updates, compare_versions
+
+    assert compare_versions("1.2.0", "1.1.1") > 0
+    assert compare_versions("1.1.1", "1.1.1") == 0
+    assert compare_versions("1.0.9", "1.1.1") < 0
+
+    fake_releases = [
+        {
+            "tag_name": "alison-v9.9.9",
+            "draft": False,
+            "html_url": "https://github.com/RedRea1ity/alison-vs-kiseki/releases/tag/alison-v9.9.9",
+            "body": "alison track only",
+            "assets": [
+                {"name": "alison-eckhart-v9.9.9.apk", "browser_download_url": "https://example.com/alison.apk"}
+            ],
+        },
+        {
+            "tag_name": "kiseki-v1.2.0",
+            "draft": False,
+            "html_url": "https://github.com/RedRea1ity/alison-vs-kiseki/releases/tag/kiseki-v1.2.0",
+            "body": "new kiseki track release",
+            "assets": [
+                {"name": "kiseki-lang-windows-v1.2.0.exe", "browser_download_url": "https://example.com/kiseki.exe"}
+            ],
+        },
+    ]
+
+    class _MockResp:
+        def read(self) -> bytes:
+            return json.dumps(fake_releases).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10.0: _MockResp())
+    info = check_for_updates(current_version="1.1.1", track_prefix="kiseki-v", asset_suffix=".exe")
+    assert info.ok is True
+    assert info.has_update is True
+    assert info.latest_tag == "kiseki-v1.2.0"
+    assert info.download_url == "https://example.com/kiseki.exe"
+
+

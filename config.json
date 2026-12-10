@@ -1,0 +1,17 @@
+{
+  "level": "standard",
+  "scene": "auto",
+  "enable_roll_call": true,
+  "allow_japanese": true,
+  "preserve_chat_tokens": true,
+  "auto_watch_clipboard": false,
+  "show_toast": true,
+  "hotkey_transform": "Alt+Shift+K",
+  "hotkey_cycle_level": "Alt+Shift+L",
+  "hotkey_undo": "Alt+Shift+R",
+  "engine_mode": "local",
+  "llm_base_url": "https://api.openai.com/v1",
+  "llm_api_key": "",
+  "llm_model": "gpt-4o-mini",
+  "llm_timeout": 15.0
+}

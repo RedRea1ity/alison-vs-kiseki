@@ -1,0 +1,20 @@
+{
+  "target": "艾莉森·埃尔卡特",
+  "recent_targets": [
+    "艾莉森·埃尔卡特",
+    "艾莉森埃卡尔特",
+    "[数据删除]",
+    "[已编辑]"
+  ],
+  "level": "ae_class",
+  "intensity": 0.95,
+  "progressive": true,
+  "sticky_infection": true,
+  "preserve_chat_tokens": true,
+  "avoid_excessive_repeat": true,
+  "auto_watch_clipboard": false,
+  "show_toast": true,
+  "hotkey_infect": "Alt+Shift+E",
+  "hotkey_cycle_level": "Alt+Shift+C",
+  "hotkey_undo": "Alt+Shift+Z"
+}

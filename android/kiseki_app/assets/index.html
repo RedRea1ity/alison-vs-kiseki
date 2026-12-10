@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>KISEKI-LANG // 轨言轨语导力终端</title>
+<style>
+:root {
+  --bg: #0b0f17;
+  --surface: #121824;
+  --surface-2: #0d121c;
+  --border: #252f42;
+  --border-hi: #3a4863;
+  --text: #eef2f8;
+  --muted: #8a97ad;
+  --gold: #e5b84b;
+  --gold-bright: #f5d27a;
+  --gold-soft: rgba(229, 184, 75, 0.14);
+  --blue: #58a6ff;
+  --blue-soft: rgba(88, 166, 255, 0.14);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+  font-size: 14px; line-height: 1.45;
+  overflow-x: hidden;
+}
+body {
+  padding: 14px 14px 32px;
+  background-image: radial-gradient(circle at 85% 0%, rgba(229, 184, 75, 0.10), transparent 42%);
+}
+.header {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  margin-bottom: 14px; padding: 2px 2px 6px;
+}
+.title-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.title {
+  font-weight: 800; font-size: 16px; letter-spacing: 0.4px;
+  color: #f8ebd0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.subtitle { font-size: 11px; color: var(--muted); }
+.badge {
+  flex-shrink: 0; white-space: nowrap;
+  background: var(--gold-soft); color: var(--gold-bright);
+  border: 1px solid rgba(229, 184, 75, 0.45);
+  border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600;
+}
+.header-right { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+.upd-btn {
+  background: var(--surface); color: #c4cedd; border: 1px solid var(--border-hi);
+  border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.upd-btn:active { transform: scale(0.96); }
+.update-banner {
+  display: none; background: rgba(229, 184, 75, 0.10);
+  border: 1px solid rgba(229, 184, 75, 0.45); border-radius: 12px;
+  padding: 11px 12px; margin-bottom: 12px; font-size: 12px;
+}
+.update-banner.show { display: block; }
+.update-banner-title { color: var(--gold-bright); font-weight: 700; margin-bottom: 4px; }
+.update-banner-body { color: #cbd5e6; margin-bottom: 8px; white-space: pre-wrap; }
+.update-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+.sec-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 10px;
+}
+.sec-title {
+  color: var(--gold-bright); font-weight: 700; font-size: 13px;
+  letter-spacing: 0.3px;
+}
+.sec-action {
+  background: transparent; border: none; color: var(--muted);
+  font-size: 12px; padding: 2px 6px; border-radius: 6px;
+}
+.sec-action:active { color: var(--text); background: rgba(255,255,255,0.06); }
+
+/* 3-col level switcher */
+.seg {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  background: var(--surface-2); padding: 4px; border-radius: 10px;
+  border: 1px solid var(--border); margin-bottom: 10px;
+}
+.seg button {
+  background: transparent; color: var(--muted); border: 1px solid transparent;
+  border-radius: 7px; padding: 8px 4px; font-size: 12px; font-weight: 600;
+  white-space: nowrap; transition: all 0.15s ease;
+}
+.seg button.active {
+  background: var(--gold-soft); border-color: rgba(229, 184, 75, 0.6);
+  color: var(--gold-bright);
+}
+.seg button:active { transform: scale(0.97); }
+
+/* 6-col symmetric scene chips */
+.scene-grid {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px;
+  margin-bottom: 12px;
+}
+.scene-grid button {
+  background: var(--surface-2); border: 1px solid var(--border); color: #c4cedd;
+  border-radius: 8px; padding: 7px 2px; font-size: 12px; font-weight: 600;
+  white-space: nowrap; text-align: center; transition: all 0.15s ease;
+}
+.scene-grid button.active {
+  background: var(--gold-soft); border-color: var(--gold); color: var(--gold-bright);
+}
+.scene-grid button:active { transform: scale(0.96); }
+
+/* Tactile toggle switches */
+.toggles { display: flex; flex-direction: column; gap: 8px; }
+.toggle-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--surface-2); border: 1px solid rgba(37, 47, 66, 0.7);
+  border-radius: 10px; padding: 8px 11px; font-size: 12.5px; color: #d3dce8;
+}
+.switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.slider {
+  position: absolute; inset: 0; border-radius: 999px;
+  background: #273145; border: 1px solid #384661; transition: 0.18s ease;
+}
+.slider::before {
+  content: ""; position: absolute; left: 2px; top: 2px;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: #b8c4d8; transition: 0.18s ease;
+}
+.switch input:checked + .slider {
+  background: rgba(229, 184, 75, 0.35); border-color: var(--gold);
+}
+.switch input:checked + .slider::before {
+  transform: translateX(18px); background: var(--gold-bright);
+}
+
+/* 5-col preset bar */
+.preset-grid {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+  margin-bottom: 10px;
+}
+.preset-grid button {
+  background: var(--surface-2); border: 1px solid var(--border); color: #c4cedd;
+  border-radius: 8px; padding: 6px 2px; font-size: 12px; font-weight: 500;
+  white-space: nowrap; text-align: center;
+}
+.preset-grid button.active {
+  background: var(--blue-soft); border-color: var(--blue); color: #a7d1ff; font-weight: 600;
+}
+.preset-grid button:active { transform: scale(0.96); }
+
+/* Clean meta tag strip (no float!) */
+.meta-tags {
+  display: flex; flex-wrap: wrap; gap: 5px;
+  margin-bottom: 10px; min-height: 22px;
+}
+.tag {
+  display: inline-flex; align-items: center;
+  background: #1a2334; border: 1px solid #2b3850; color: #a6b4cb;
+  border-radius: 6px; padding: 2px 7px; font-size: 11px; white-space: nowrap;
+}
+.tag.tag-scene {
+  background: var(--gold-soft); border-color: rgba(229, 184, 75, 0.5);
+  color: var(--gold-bright); font-weight: 600;
+}
+.tag.tag-party {
+  background: var(--blue-soft); border-color: rgba(88, 166, 255, 0.45);
+  color: #9ecbff; font-weight: 600;
+}
+
+.field-lbl {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11.5px; color: var(--muted); margin: 0 0 5px 2px;
+}
+input[type="text"], input[type="password"], textarea {
+  width: 100%; background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 11px;
+  font-size: 13.5px; font-family: inherit; line-height: 1.5; outline: none;
+  transition: border-color 0.15s ease;
+}
+input:focus, textarea:focus { border-color: var(--gold); }
+textarea { resize: none; display: block; }
+#sbInput { min-height: 68px; margin-bottom: 10px; }
+#sbOutput {
+  min-height: 122px; color: #f6e7c5;
+  border-color: rgba(229, 184, 75, 0.35);
+  background: #0e131e;
+}
+
+.btn-grid-3 {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px;
+}
+.btn-grid-2 {
+  display: grid; grid-template-columns: 1fr 1.55fr; gap: 8px; margin-top: 8px;
+}
+button.btn {
+  background: #1a2233; color: var(--text);
+  border: 1px solid var(--border-hi); border-radius: 10px;
+  padding: 10px 8px; font-size: 12.5px; font-weight: 600;
+  white-space: nowrap; transition: transform 0.1s ease, opacity 0.15s ease;
+}
+button.btn:active { transform: scale(0.97); opacity: 0.9; }
+button.btn-primary {
+  background: linear-gradient(135deg, #b57c17, #d69c29);
+  border-color: var(--gold-bright); color: #11151e; font-weight: 800;
+}
+button.btn-accent {
+  background: #16324f; border-color: var(--blue); color: #d6ebff;
+}
+
+details summary {
+  color: var(--gold-bright); font-weight: 700; font-size: 13px;
+  list-style: none; display: flex; justify-content: space-between; align-items: center;
+}
+details summary::after { content: "展开 ▾"; font-size: 11px; color: var(--muted); font-weight: 500; }
+details[open] summary::after { content: "收起 ▴"; }
+.ai-body { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+
+.guide-list { display: flex; flex-direction: column; gap: 8px; }
+.guide-item {
+  display: flex; gap: 8px; align-items: flex-start;
+  font-size: 12px; color: #b7c3d6; line-height: 1.5;
+}
+.guide-num {
+  flex-shrink: 0; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--gold-soft); border: 1px solid rgba(229, 184, 75, 0.5);
+  color: var(--gold-bright); font-size: 11px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center; margin-top: 1px;
+}
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-wrap">
+      <div class="title">KISEKI-LANG // 导力轨化终端</div>
+      <div class="subtitle">轨言轨语主线 · v1.1.1</div>
+    </div>
+    <div class="header-right">
+      <div id="modeBadge" class="badge">纯本地离线</div>
+      <button id="updBtn" class="upd-btn" onclick="checkUpdate()">🔄 检查更新</button>
+    </div>
+  </div>
+
+  <div id="updateBanner" class="update-banner">
+    <div id="updTitle" class="update-banner-title"></div>
+    <div id="updBody" class="update-banner-body"></div>
+    <div id="updActions" class="update-banner-actions"></div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">轨化浓度与场景配方</div>
+    </div>
+    <div class="seg" id="levelSeg">
+      <button data-lvl="mild" onclick="setLevel('mild')">1级·微轨试探</button>
+      <button data-lvl="standard" onclick="setLevel('standard')">2级·标准谜语</button>
+      <button data-lvl="abyss" onclick="setLevel('abyss')">3级·结社终章</button>
+    </div>
+    <div class="scene-grid" id="sceneChips"></div>
+    <div class="toggles">
+      <label class="toggle-row">
+        <span>多方报菜名（仅报原句出现的多方）</span>
+        <span class="switch"><input id="chkRoll" type="checkbox" onchange="saveFromUi()" /><span class="slider"></span></span>
+      </label>
+      <label class="toggle-row">
+        <span>日语感叹词点缀（まさか…… / いや、）</span>
+        <span class="switch"><input id="chkJp" type="checkbox" onchange="saveFromUi()" /><span class="slider"></span></span>
+      </label>
+      <label class="toggle-row">
+        <span>保护聊天标记（[表情] / URL / @提及）</span>
+        <span class="switch"><input id="chkPreserve" type="checkbox" onchange="saveFromUi()" /><span class="slider"></span></span>
+      </label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">实时轨化试毒沙盒</div>
+      <button class="sec-action" onclick="clearInput()">清空输入</button>
+    </div>
+    <div id="sbMeta" class="meta-tags"></div>
+    <div class="preset-grid" id="presetChips"></div>
+
+    <div class="field-lbl"><span>原句输入</span></div>
+    <textarea id="sbInput" placeholder="输入或粘贴一句人话..." oninput="refreshSandbox()">让产品部和工程部下周把方案定下来。</textarea>
+
+    <div class="field-lbl"><span>轨化输出</span></div>
+    <textarea id="sbOutput" readonly></textarea>
+
+    <div class="btn-grid-3">
+      <button class="btn" onclick="reroll()">🎲 换一手牌</button>
+      <button class="btn" onclick="copySandbox()">📋 复制结果</button>
+      <button class="btn btn-accent" onclick="runAiSandbox()">✨ AI 试毒</button>
+    </div>
+    <div class="btn-grid-2">
+      <button class="btn" onclick="undoClip()">↩ 还原剪贴板</button>
+      <button class="btn btn-primary" onclick="transformClip()">⚡ 轨化当前剪贴板</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>可选 AI 轨化增强（OpenAI 兼容）</summary>
+      <div class="ai-body">
+        <div class="seg" style="grid-template-columns:1fr 1fr;margin-bottom:2px;" id="engineSeg">
+          <button data-em="local" onclick="setEngineMode('local')">纯本地离线</button>
+          <button data-em="llm_with_fallback" onclick="setEngineMode('llm_with_fallback')">AI优先 + 本地回退</button>
+        </div>
+        <input id="llmUrl" type="text" placeholder="Base URL: https://api.openai.com/v1" />
+        <input id="llmModel" type="text" placeholder="Model: gpt-4o-mini" />
+        <input id="llmKey" type="password" placeholder="API Key (sk-...)" />
+        <button class="btn btn-primary" onclick="saveLlm()">保存 AI 配置</button>
+      </div>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="sec-head"><div class="sec-title">手机群聊 3 种快捷玩法</div></div>
+    <div class="guide-list">
+      <div class="guide-item"><span class="guide-num">1</span><span><b>下拉通知栏磁贴</b>：在系统快捷设置编辑添加「轨化剪贴板」，复制人话后下拉点一下即原地轨化。</span></div>
+      <div class="guide-item"><span class="guide-num">2</span><span><b>选中文字浮动菜单</b>：在输入框或聊天里长按选中文字 → 点「轨言轨语」，输入框内可直接原地替换。</span></div>
+      <div class="guide-item"><span class="guide-num">3</span><span><b>系统分享菜单</b>：选中消息点「分享」→ 选「轨言轨语」，自动改写并复制。</span></div>
+    </div>
+  </div>
+
+<script>
+const SCENES = [
+  ["auto", "自动"], ["greeting", "寒暄"], ["confrontation", "对峙"],
+  ["casual", "闲聊"], ["work", "正事"], ["brushoff", "敷衍"]
+];
+const PRESETS = [
+  ["闲聊", "今天天气不错。"],
+  ["工作", "让产品部和工程部下周把方案定下来。"],
+  ["多方", "张三和李四都出差了，王五说要等他俩回来再拍板。"],
+  ["寒暄", "好久没见，你还好吗？"],
+  ["对线", "兄弟你昨晚在群里发的那段话差点把我CPU干烧了 [捂脸]"]
+];
+let cfg = {};
+let seed = 1205;
+let activePresetIdx = 1;
+
+function initStaticChips() {
+  const scEl = document.getElementById("sceneChips");
+  SCENES.forEach(([id, label]) => {
+    const b = document.createElement("button");
+    b.dataset.sc = id;
+    b.textContent = label;
+    b.onclick = () => { cfg.scene = id; persistAndRefresh(); };
+    scEl.appendChild(b);
+  });
+  const prEl = document.getElementById("presetChips");
+  PRESETS.forEach(([label, txt], idx) => {
+    const b = document.createElement("button");
+    b.dataset.idx = String(idx);
+    b.textContent = label;
+    if (idx === activePresetIdx) b.classList.add("active");
+    b.onclick = () => {
+      activePresetIdx = idx;
+      document.querySelectorAll("#presetChips button").forEach(btn => {
+        btn.classList.toggle("active", Number(btn.dataset.idx) === idx);
+      });
+      document.getElementById("sbInput").value = txt;
+      refreshSandbox();
+    };
+    prEl.appendChild(b);
+  });
+}
+
+function loadCfg() {
+  try {
+    cfg = JSON.parse(AndroidBridge.getConfigJson());
+  } catch (e) {
+    cfg = { level: "standard", scene: "auto", enableRollCall: true, allowJapanese: true, preserveChatTokens: true, engineMode: "local", llmBaseUrl: "https://api.openai.com/v1", llmModel: "gpt-4o-mini", llmApiKey: "" };
+  }
+  renderCfg();
+  refreshSandbox();
+}
+
+function renderCfg() {
+  document.querySelectorAll("#levelSeg button").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.lvl === cfg.level);
+  });
+  document.querySelectorAll("#sceneChips button").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.sc === cfg.scene);
+  });
+  document.querySelectorAll("#engineSeg button").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.em === (cfg.engineMode || "local"));
+  });
+  document.getElementById("modeBadge").textContent = cfg.engineMode === "llm_with_fallback" ? "AI优先+本地" : "纯本地离线";
+  document.getElementById("chkRoll").checked = !!cfg.enableRollCall;
+  document.getElementById("chkJp").checked = !!cfg.allowJapanese;
+  document.getElementById("chkPreserve").checked = !!cfg.preserveChatTokens;
+  document.getElementById("llmUrl").value = cfg.llmBaseUrl || "https://api.openai.com/v1";
+  document.getElementById("llmModel").value = cfg.llmModel || "gpt-4o-mini";
+  document.getElementById("llmKey").value = cfg.llmApiKey || "";
+}
+
+function persistAndRefresh() {
+  cfg = JSON.parse(AndroidBridge.saveConfigJson(JSON.stringify(cfg)));
+  renderCfg();
+  refreshSandbox();
+}
+
+function setLevel(lvl) { cfg.level = lvl; persistAndRefresh(); }
+function setEngineMode(em) { cfg.engineMode = em; persistAndRefresh(); }
+
+function saveFromUi() {
+  cfg.enableRollCall = document.getElementById("chkRoll").checked;
+  cfg.allowJapanese = document.getElementById("chkJp").checked;
+  cfg.preserveChatTokens = document.getElementById("chkPreserve").checked;
+  persistAndRefresh();
+}
+
+function saveLlm() {
+  cfg.llmBaseUrl = document.getElementById("llmUrl").value.trim();
+  cfg.llmModel = document.getElementById("llmModel").value.trim();
+  cfg.llmApiKey = document.getElementById("llmKey").value.trim();
+  cfg = JSON.parse(AndroidBridge.saveConfigJson(JSON.stringify(cfg)));
+  renderCfg();
+  AndroidBridge.showToast("AI 配置已保存");
+}
+
+function clearInput() {
+  document.getElementById("sbInput").value = "";
+  activePresetIdx = -1;
+  document.querySelectorAll("#presetChips button").forEach(btn => btn.classList.remove("active"));
+  refreshSandbox();
+}
+
+function reroll() {
+  seed = Math.floor(Math.random() * 999999) + 1;
+  refreshSandbox();
+}
+
+function renderMetaTags(res) {
+  const el = document.getElementById("sbMeta");
+  el.innerHTML = "";
+  const add = (text, cls) => {
+    const s = document.createElement("span");
+    s.className = "tag" + (cls ? " " + cls : "");
+    s.textContent = text;
+    el.appendChild(s);
+  };
+  const tag = res.mode === "llm" ? "✨ AI轨化" : (res.mode === "llm_fallback_local" ? "回退本地" : ("场景 · " + (res.sceneShort || "自动")));
+  add(tag, "tag-scene");
+  if (res.parties && res.parties.length >= 2) {
+    add("报菜名 " + res.parties.length + "方", "tag-party");
+  }
+  (res.elements || []).forEach(item => add(item, ""));
+}
+
+function refreshSandbox() {
+  const txt = document.getElementById("sbInput").value;
+  if (!txt.trim()) {
+    document.getElementById("sbOutput").value = "";
+    document.getElementById("sbMeta").innerHTML = "";
+    return;
+  }
+  const res = JSON.parse(AndroidBridge.transformLocal(txt, seed));
+  document.getElementById("sbOutput").value = res.transformed || "";
+  renderMetaTags(res);
+}
+
+function runAiSandbox() {
+  const txt = document.getElementById("sbInput").value.trim();
+  if (!txt) return;
+  const el = document.getElementById("sbMeta");
+  el.innerHTML = '<span class="tag tag-scene">✨ 正在吟唱 AI 导力术式...</span>';
+  AndroidBridge.transformAiSandbox(txt);
+}
+
+window.onAiSandboxResult = function(jsonStr) {
+  const res = JSON.parse(jsonStr);
+  document.getElementById("sbOutput").value = res.transformed || "";
+  renderMetaTags(res);
+};
+
+window.onClipTransformed = function(jsonStr) {
+  const res = JSON.parse(jsonStr);
+  document.getElementById("sbOutput").value = res.transformed || "";
+  renderMetaTags(res);
+};
+
+function copySandbox() { AndroidBridge.copyText(document.getElementById("sbOutput").value); }
+function transformClip() { AndroidBridge.transformClipboard(); }
+function undoClip() { AndroidBridge.undoClipboard(); }
+
+function checkUpdate() {
+  const btn = document.getElementById("updBtn");
+  btn.textContent = "⏳ 检查中...";
+  btn.disabled = true;
+  AndroidBridge.checkForUpdates();
+}
+
+window.onUpdateResult = function(jsonStr) {
+  const btn = document.getElementById("updBtn");
+  btn.textContent = "🔄 检查更新";
+  btn.disabled = false;
+  const res = JSON.parse(jsonStr);
+  const banner = document.getElementById("updateBanner");
+  const title = document.getElementById("updTitle");
+  const body = document.getElementById("updBody");
+  const actions = document.getElementById("updActions");
+  actions.innerHTML = "";
+  banner.classList.add("show");
+
+  const mkBtn = (label, cls, fn) => {
+    const b = document.createElement("button");
+    b.className = "btn " + cls;
+    b.style.padding = "7px 12px";
+    b.textContent = label;
+    b.onclick = fn;
+    actions.appendChild(b);
+  };
+
+  if (!res.ok) {
+    title.textContent = "⚠ 无法连接 GitHub Releases";
+    body.textContent = (res.error || "网络异常") + "（若在无代理环境下可手动打开 Releases 页面）";
+    mkBtn("🌐 打开 GitHub Releases", "", () => AndroidBridge.openUrl(res.releasesPage || "https://github.com/RedRea1ity/alison-vs-kiseki/releases"));
+    mkBtn("收起", "", () => banner.classList.remove("show"));
+    return;
+  }
+
+  if (res.hasUpdate) {
+    title.textContent = "🎉 发现新版本：" + (res.latestTag || res.latestVersion);
+    body.textContent = res.notes || ("轨言轨语主线已发布新版本 v" + res.latestVersion + "，点击即可下载覆盖安装。");
+    mkBtn("⬇ 下载新版 APK", "btn-primary", () => AndroidBridge.openUrl(res.downloadUrl));
+    mkBtn("🌐 Release 页面", "", () => AndroidBridge.openUrl(res.htmlUrl));
+    mkBtn("稍后", "", () => banner.classList.remove("show"));
+  } else {
+    title.textContent = "✅ 已是最新版本 (" + (res.latestTag || ("v" + res.currentVersion)) + ")";
+    body.textContent = "当前运行于「轨言轨语主线」v" + res.currentVersion + "。";
+    mkBtn("🌐 查看 GitHub", "", () => AndroidBridge.openUrl(res.htmlUrl || res.releasesPage));
+    mkBtn("收起", "", () => banner.classList.remove("show"));
+  }
+};
+
+initStaticChips();
+loadCfg();
+</script>
+</body>
+</html>

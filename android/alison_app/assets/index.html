@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>SCP-2565 // 艾莉森·埃尔卡特</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #151b23;
+  --surface-2: #0d1219;
+  --border: #2a3340;
+  --border-hi: #3d4a5c;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --accent: #39d353;
+  --accent-bright: #7ee787;
+  --accent-soft: rgba(57, 211, 83, 0.14);
+  --blue: #58a6ff;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+  font-size: 14px; line-height: 1.45;
+  overflow-x: hidden;
+}
+body {
+  padding: 14px 14px 32px;
+  background-image: radial-gradient(circle at 85% 0%, rgba(57, 211, 83, 0.09), transparent 42%);
+}
+.header {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  margin-bottom: 14px; padding: 2px 2px 6px;
+}
+.title-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.title {
+  font-weight: 800; font-size: 16px; letter-spacing: 0.4px;
+  color: #f0f6fc; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.subtitle { font-size: 11px; color: var(--muted); }
+.badge {
+  flex-shrink: 0; white-space: nowrap;
+  background: var(--accent-soft); color: var(--accent-bright);
+  border: 1px solid rgba(57, 211, 83, 0.45);
+  border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600;
+}
+.header-right { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+.upd-btn {
+  background: var(--surface); color: #c9d1d9; border: 1px solid var(--border-hi);
+  border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.upd-btn:active { transform: scale(0.96); }
+.update-banner {
+  display: none; background: rgba(57, 211, 83, 0.10);
+  border: 1px solid rgba(57, 211, 83, 0.45); border-radius: 12px;
+  padding: 11px 12px; margin-bottom: 12px; font-size: 12px;
+}
+.update-banner.show { display: block; }
+.update-banner-title { color: var(--accent-bright); font-weight: 700; margin-bottom: 4px; }
+.update-banner-body { color: #cbd5e6; margin-bottom: 8px; white-space: pre-wrap; }
+.update-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+.sec-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 10px;
+}
+.sec-title { color: var(--accent-bright); font-weight: 700; font-size: 13px; }
+.sec-action {
+  background: transparent; border: none; color: var(--muted);
+  font-size: 12px; padding: 2px 6px; border-radius: 6px;
+}
+.sec-action:active { color: var(--text); background: rgba(255,255,255,0.06); }
+
+.row { display: flex; gap: 8px; align-items: center; }
+input[type="text"], textarea {
+  width: 100%; background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 11px;
+  font-size: 13.5px; font-family: inherit; line-height: 1.5; outline: none;
+  transition: border-color 0.15s ease;
+}
+input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
+textarea { resize: none; display: block; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip {
+  background: var(--surface-2); border: 1px solid var(--border); color: #c9d1d9;
+  border-radius: 999px; padding: 5px 11px; font-size: 12px;
+  white-space: nowrap; flex-shrink: 0;
+}
+.chip.active {
+  background: var(--accent-soft); border-color: var(--accent);
+  color: var(--accent-bright); font-weight: 600;
+}
+.chip:active { transform: scale(0.96); }
+
+.seg {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  background: var(--surface-2); padding: 4px; border-radius: 10px;
+  border: 1px solid var(--border); margin-bottom: 10px;
+}
+.seg button {
+  background: transparent; color: var(--muted); border: 1px solid transparent;
+  border-radius: 7px; padding: 8px 4px; font-size: 12px; font-weight: 600;
+  white-space: nowrap;
+}
+.seg button.active {
+  background: var(--accent-soft); border-color: rgba(57, 211, 83, 0.55);
+  color: var(--accent-bright);
+}
+.seg button:active { transform: scale(0.97); }
+
+.slider-row {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--surface-2); border: 1px solid rgba(42, 51, 64, 0.7);
+  border-radius: 10px; padding: 9px 11px; margin-bottom: 10px;
+}
+input[type="range"] { flex: 1; accent-color: var(--accent); }
+
+.toggles { display: flex; flex-direction: column; gap: 8px; }
+.toggle-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--surface-2); border: 1px solid rgba(42, 51, 64, 0.7);
+  border-radius: 10px; padding: 8px 11px; font-size: 12.5px; color: #d3dce8;
+}
+.switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.slider {
+  position: absolute; inset: 0; border-radius: 999px;
+  background: #273140; border: 1px solid #39465a; transition: 0.18s ease;
+}
+.slider::before {
+  content: ""; position: absolute; left: 2px; top: 2px;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: #b8c4d8; transition: 0.18s ease;
+}
+.switch input:checked + .slider {
+  background: rgba(57, 211, 83, 0.35); border-color: var(--accent);
+}
+.switch input:checked + .slider::before {
+  transform: translateX(18px); background: var(--accent-bright);
+}
+
+.meta-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; min-height: 22px; }
+.tag {
+  display: inline-flex; align-items: center;
+  background: var(--accent-soft); border: 1px solid rgba(57, 211, 83, 0.45);
+  color: var(--accent-bright); border-radius: 6px; padding: 2px 8px;
+  font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.field-lbl { font-size: 11.5px; color: var(--muted); margin: 0 0 5px 2px; }
+#sbInput { min-height: 74px; margin-bottom: 10px; }
+#sbOutput {
+  min-height: 98px; color: var(--accent-bright);
+  border-color: rgba(57, 211, 83, 0.35); background: #0c1411;
+}
+
+.btn-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.btn-grid-cta { display: grid; grid-template-columns: 1fr 1.5fr; gap: 8px; margin-top: 8px; }
+button.btn {
+  background: #212834; color: var(--text);
+  border: 1px solid var(--border-hi); border-radius: 10px;
+  padding: 10px 10px; font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+button.btn:active { transform: scale(0.97); opacity: 0.9; }
+button.btn-primary {
+  background: linear-gradient(135deg, #238636, #2ea043);
+  border-color: var(--accent); color: #fff; font-weight: 800;
+}
+
+.guide-list { display: flex; flex-direction: column; gap: 8px; }
+.guide-item {
+  display: flex; gap: 8px; align-items: flex-start;
+  font-size: 12px; color: #b7c3d6; line-height: 1.5;
+}
+.guide-num {
+  flex-shrink: 0; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent-soft); border: 1px solid rgba(57, 211, 83, 0.5);
+  color: var(--accent-bright); font-size: 11px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center; margin-top: 1px;
+}
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-wrap">
+      <div class="title">SCP-2565 // 艾莉森同化终端</div>
+      <div class="subtitle">艾莉森主线 · v1.1.1</div>
+    </div>
+    <div class="header-right">
+      <div class="badge">离线引擎就绪</div>
+      <button id="updBtn" class="upd-btn" onclick="checkUpdate()">🔄 检查更新</button>
+    </div>
+  </div>
+
+  <div id="updateBanner" class="update-banner">
+    <div id="updTitle" class="update-banner-title"></div>
+    <div id="updBody" class="update-banner-body"></div>
+    <div id="updActions" class="update-banner-actions"></div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head"><div class="sec-title">宿主词设定（强行同化目标）</div></div>
+    <div class="row">
+      <input id="targetInput" type="text" placeholder="输入任意宿主词，比如朋友外号..." />
+      <button class="btn btn-primary" style="flex:0 0 auto;padding:10px 16px;" onclick="applyTarget()">应用</button>
+    </div>
+    <div id="targetChips" class="chips"></div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head"><div class="sec-title">收容失效等级与污染参数</div></div>
+    <div class="seg" id="levelSeg">
+      <button data-lvl="mild" onclick="setLevel('mild')">1级·轻微异常</button>
+      <button data-lvl="standard" onclick="setLevel('standard')">2级·标准收容</button>
+      <button data-lvl="ae_class" onclick="setLevel('ae_class')">3级·AE失效</button>
+    </div>
+    <div class="slider-row">
+      <span style="font-size:12.5px;white-space:nowrap;">感染浓度</span>
+      <input id="intensitySlider" type="range" min="0" max="100" value="72" oninput="onSlider(this.value)" />
+      <span id="intensityVal" style="width:40px;text-align:right;font-family:monospace;color:#7ee787;font-weight:700;">72%</span>
+    </div>
+    <div class="toggles">
+      <label class="toggle-row">
+        <span>渐进感染（越往后同化越重）</span>
+        <span class="switch"><input id="chkProg" type="checkbox" onchange="saveFromUi()" /><span class="slider"></span></span>
+      </label>
+      <label class="toggle-row">
+        <span>概念一致性（同词必传染）</span>
+        <span class="switch"><input id="chkSticky" type="checkbox" onchange="saveFromUi()" /><span class="slider"></span></span>
+      </label>
+      <label class="toggle-row">
+        <span>保护聊天标记（[表情] / URL / @提及）</span>
+        <span class="switch"><input id="chkPreserve" type="checkbox" onchange="saveFromUi()" /><span class="slider"></span></span>
+      </label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">实时试毒沙盒</div>
+      <button class="sec-action" onclick="clearInput()">清空输入</button>
+    </div>
+    <div id="sbMeta" class="meta-tags"></div>
+
+    <div class="field-lbl">原句输入</div>
+    <textarea id="sbInput" placeholder="输入或粘贴一句朋友发的话..." oninput="refreshSandbox()">兄弟你昨晚在群里发的那段话差点把我CPU干烧了，你是不是真该去医院看看脑子了 [捂脸]</textarea>
+
+    <div class="field-lbl">同化结果</div>
+    <textarea id="sbOutput" readonly></textarea>
+
+    <div class="btn-grid-2">
+      <button class="btn" onclick="reroll()">🎲 重新掷骰</button>
+      <button class="btn" onclick="copySandbox()">📋 复制结果</button>
+    </div>
+    <div class="btn-grid-cta">
+      <button class="btn" onclick="undoClip()">↩ 还原剪贴板</button>
+      <button class="btn btn-primary" onclick="infectClip()">⚡ 污染当前剪贴板</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head"><div class="sec-title">手机群聊 3 种快捷玩法</div></div>
+    <div class="guide-list">
+      <div class="guide-item"><span class="guide-num">1</span><span><b>下拉通知栏磁贴</b>：在系统快捷设置编辑添加「艾莉森污染」，复制朋友的话后下拉点一下即原地污染。</span></div>
+      <div class="guide-item"><span class="guide-num">2</span><span><b>选中文字浮动菜单</b>：在输入框或聊天里长按选中文字 → 点「艾莉森同化」，输入框内可直接原地替换。</span></div>
+      <div class="guide-item"><span class="guide-num">3</span><span><b>系统分享菜单</b>：选中消息点「分享」→ 选「艾莉森污染」，自动改写并复制。</span></div>
+    </div>
+  </div>
+
+<script>
+const LEVEL_DEFAULTS = { mild: 0.45, standard: 0.72, ae_class: 0.95 };
+let cfg = {};
+let seed = 2565;
+
+function loadCfg() {
+  try {
+    cfg = JSON.parse(AndroidBridge.getConfigJson());
+  } catch (e) {
+    cfg = { target: "艾莉森·埃尔卡特", recentTargets: ["艾莉森·埃尔卡特"], level: "standard", intensity: 0.72, progressive: true, sticky: true, preserveChatTokens: true };
+  }
+  renderCfg();
+  refreshSandbox();
+}
+
+function renderCfg() {
+  document.getElementById("targetInput").value = cfg.target || "艾莉森·埃尔卡特";
+  const chipsEl = document.getElementById("targetChips");
+  chipsEl.innerHTML = "";
+  (cfg.recentTargets || []).forEach(t => {
+    const b = document.createElement("button");
+    b.className = "chip" + (t === cfg.target ? " active" : "");
+    b.textContent = t;
+    b.onclick = () => { cfg.target = t; persistAndRefresh(); };
+    chipsEl.appendChild(b);
+  });
+  document.querySelectorAll("#levelSeg button").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.lvl === cfg.level);
+  });
+  const pct = Math.round((cfg.intensity ?? 0.72) * 100);
+  document.getElementById("intensitySlider").value = pct;
+  document.getElementById("intensityVal").textContent = pct + "%";
+  document.getElementById("chkProg").checked = !!cfg.progressive;
+  document.getElementById("chkSticky").checked = !!cfg.sticky;
+  document.getElementById("chkPreserve").checked = !!cfg.preserveChatTokens;
+}
+
+function persistAndRefresh() {
+  cfg = JSON.parse(AndroidBridge.saveConfigJson(JSON.stringify(cfg)));
+  renderCfg();
+  refreshSandbox();
+}
+
+function applyTarget() {
+  const val = document.getElementById("targetInput").value.trim();
+  if (val) { cfg.target = val; persistAndRefresh(); }
+}
+
+function setLevel(lvl) {
+  cfg.level = lvl;
+  cfg.intensity = LEVEL_DEFAULTS[lvl] ?? 0.72;
+  persistAndRefresh();
+}
+
+function onSlider(val) {
+  document.getElementById("intensityVal").textContent = val + "%";
+  cfg.intensity = Number(val) / 100.0;
+  cfg = JSON.parse(AndroidBridge.saveConfigJson(JSON.stringify(cfg)));
+  refreshSandbox();
+}
+
+function saveFromUi() {
+  cfg.progressive = document.getElementById("chkProg").checked;
+  cfg.sticky = document.getElementById("chkSticky").checked;
+  cfg.preserveChatTokens = document.getElementById("chkPreserve").checked;
+  persistAndRefresh();
+}
+
+function clearInput() {
+  document.getElementById("sbInput").value = "";
+  refreshSandbox();
+}
+
+function reroll() {
+  seed = Math.floor(Math.random() * 999999) + 1;
+  refreshSandbox();
+}
+
+function renderMeta(replacedCount, extra) {
+  const el = document.getElementById("sbMeta");
+  el.innerHTML = "";
+  const add = (txt) => {
+    const s = document.createElement("span");
+    s.className = "tag";
+    s.textContent = txt;
+    el.appendChild(s);
+  };
+  add("宿主 · " + (cfg.target || "艾莉森·埃尔卡特"));
+  add("替换 " + (replacedCount || 0) + " 词");
+  if (extra) add(extra);
+}
+
+function refreshSandbox() {
+  const txt = document.getElementById("sbInput").value;
+  if (!txt.trim()) {
+    document.getElementById("sbOutput").value = "";
+    document.getElementById("sbMeta").innerHTML = "";
+    return;
+  }
+  const res = JSON.parse(AndroidBridge.infectText(txt, seed));
+  document.getElementById("sbOutput").value = res.infected || "";
+  renderMeta(res.replacedCount, null);
+}
+
+function copySandbox() {
+  AndroidBridge.copyText(document.getElementById("sbOutput").value);
+}
+
+function infectClip() {
+  const res = JSON.parse(AndroidBridge.infectClipboard());
+  if (res.ok && res.infected) {
+    document.getElementById("sbOutput").value = res.infected;
+    renderMeta(res.replacedCount, "已写入剪贴板");
+  }
+}
+
+function undoClip() {
+  AndroidBridge.undoClipboard();
+}
+
+function checkUpdate() {
+  const btn = document.getElementById("updBtn");
+  btn.textContent = "⏳ 检查中...";
+  btn.disabled = true;
+  AndroidBridge.checkForUpdates();
+}
+
+window.onUpdateResult = function(jsonStr) {
+  const btn = document.getElementById("updBtn");
+  btn.textContent = "🔄 检查更新";
+  btn.disabled = false;
+  const res = JSON.parse(jsonStr);
+  const banner = document.getElementById("updateBanner");
+  const title = document.getElementById("updTitle");
+  const body = document.getElementById("updBody");
+  const actions = document.getElementById("updActions");
+  actions.innerHTML = "";
+  banner.classList.add("show");
+
+  const mkBtn = (label, cls, fn) => {
+    const b = document.createElement("button");
+    b.className = "btn " + cls;
+    b.style.padding = "7px 12px";
+    b.textContent = label;
+    b.onclick = fn;
+    actions.appendChild(b);
+  };
+
+  if (!res.ok) {
+    title.textContent = "⚠ 无法连接 GitHub Releases";
+    body.textContent = (res.error || "网络异常") + "（若在无代理环境下可手动打开 Releases 页面）";
+    mkBtn("🌐 打开 GitHub Releases", "", () => AndroidBridge.openUrl(res.releasesPage || "https://github.com/RedRea1ity/alison-vs-kiseki/releases"));
+    mkBtn("收起", "", () => banner.classList.remove("show"));
+    return;
+  }
+
+  if (res.hasUpdate) {
+    title.textContent = "🎉 发现新版本：" + (res.latestTag || res.latestVersion);
+    body.textContent = res.notes || ("艾莉森主线已发布新版本 v" + res.latestVersion + "，点击即可下载覆盖安装。");
+    mkBtn("⬇ 下载新版 APK", "btn-primary", () => AndroidBridge.openUrl(res.downloadUrl));
+    mkBtn("🌐 Release 页面", "", () => AndroidBridge.openUrl(res.htmlUrl));
+    mkBtn("稍后", "", () => banner.classList.remove("show"));
+  } else {
+    title.textContent = "✅ 已是最新版本 (" + (res.latestTag || ("v" + res.currentVersion)) + ")";
+    body.textContent = "当前运行于「艾莉森主线」v" + res.currentVersion + "。";
+    mkBtn("🌐 查看 GitHub", "", () => AndroidBridge.openUrl(res.htmlUrl || res.releasesPage));
+    mkBtn("收起", "", () => banner.classList.remove("show"));
+  }
+};
+
+loadCfg();
+</script>
+</body>
+</html>

@@ -1,0 +1,653 @@
+"""System tray application coordinating hotkeys, clipboard 轨化, optional LLM, and UI."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import time
+import webbrowser
+from typing import Optional
+
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+
+from kiseki_core import (
+    LEVEL_ORDER,
+    LEVELS,
+    SCENE_ORDER,
+    SCENES,
+    KisekiConfig,
+    KisekiEngine,
+    KisekiResult,
+    UpdateInfo,
+    check_for_updates,
+    is_already_kiseki,
+    load_config,
+    save_config,
+    transform_auto,
+)
+from .hotkeys import GlobalHotkeyManager
+from .icons import create_tray_icon
+from .window import ControlPanelWindow, ToastOverlay
+
+
+class _LlmTransformWorker(QThread):
+    """Background worker executing optional LLM request without freezing Qt UI."""
+
+    completed = Signal(object, bool)  # (KisekiResult, is_sandbox)
+
+    def __init__(
+        self,
+        text: str,
+        engine: KisekiEngine,
+        config: KisekiConfig,
+        *,
+        is_sandbox: bool = False,
+        force_llm: bool = False,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._text = text
+        self._engine = engine
+        self._config = config
+        self._is_sandbox = is_sandbox
+        self._force_llm = force_llm
+
+    def run(self) -> None:
+        res = transform_auto(
+            self._text,
+            self._engine,
+            self._config,
+            force_llm=self._force_llm,
+        )
+        self.completed.emit(res, self._is_sandbox)
+
+
+class _UpdateCheckWorker(QThread):
+    """Background worker querying GitHub Releases for kiseki-v* updates."""
+
+    completed = Signal(object)
+
+    def run(self) -> None:
+        info = check_for_updates(asset_suffix=".exe")
+        self.completed.emit(info)
+
+
+class KisekiTrayApp(QObject):
+    """Main controller for the kiseki-lang Windows tray utility."""
+
+    def __init__(
+        self,
+        app: QApplication,
+        *,
+        config: KisekiConfig | None = None,
+        engine: KisekiEngine | None = None,
+        register_hotkeys: bool = True,
+    ) -> None:
+        super().__init__(app)
+        self.app = app
+        self.app.setQuitOnLastWindowClosed(False)
+
+        self.config = config if config is not None else load_config()
+        self.engine = engine if engine is not None else KisekiEngine()
+
+        self._last_original_text: Optional[str] = None
+        self._last_written_text: Optional[str] = None
+        self._ignore_clipboard_until: float = 0.0
+        self._first_hide_notified = False
+        self._auto_watch_pending = False
+        self._hotkey_init_ok = True
+        self._hotkey_init_msg = ""
+        self._active_workers: list[QThread] = []
+
+        self.toast = ToastOverlay()
+        self.panel = ControlPanelWindow(self.config, self.engine)
+        self.hotkey_manager = GlobalHotkeyManager(self)
+
+        self.tray = QSystemTrayIcon(self)
+        self._tray_menu = QMenu()
+        self.tray.setContextMenu(self._tray_menu)
+        self._update_tray_icon("normal")
+        self._rebuild_tray_menu()
+
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._restore_tray_icon)
+
+        # Wire signals
+        self.hotkey_manager.triggered.connect(self._on_hotkey_triggered)
+        self.panel.config_updated.connect(self._on_panel_config_updated)
+        self.panel.hotkeys_apply_requested.connect(self._on_hotkeys_apply_requested)
+        self.panel.transform_clipboard_requested.connect(self.transform_clipboard)
+        self.panel.undo_clipboard_requested.connect(self.undo_clipboard)
+        self.panel.llm_sandbox_requested.connect(self._on_llm_sandbox_requested)
+        self.panel.check_update_requested.connect(self._on_check_update_requested)
+        self.panel.hidden_to_tray.connect(self._on_panel_hidden)
+        self.tray.activated.connect(self._on_tray_activated)
+
+        clipboard = self.app.clipboard()
+        if clipboard is not None:
+            clipboard.dataChanged.connect(self._on_clipboard_changed)
+
+        self.app.aboutToQuit.connect(self.cleanup)
+
+        if register_hotkeys:
+            self._hotkey_init_ok = self.apply_hotkeys(
+                self.config.hotkey_transform,
+                self.config.hotkey_cycle_level,
+                self.config.hotkey_undo,
+                notify_toast=False,
+            )
+
+        QTimer.singleShot(150, self._warmup_engine)
+
+    def start(self, *, show_panel: bool = False, show_startup_toast: bool = True) -> None:
+        """Show tray icon and optional startup UI."""
+        self.tray.show()
+        if show_panel:
+            self.show_panel()
+        if show_startup_toast and self.config.show_toast:
+            if not self._hotkey_init_ok and self._hotkey_init_msg:
+                self.toast.show_message(
+                    "⚠ 轨言轨语终端已启动，但部分热键冲突",
+                    f"{self._hotkey_init_msg}（请打开托盘控制面板更换热键）",
+                    kind="error",
+                    duration_ms=4200,
+                )
+            else:
+                self.toast.show_message(
+                    "轨言轨语导力终端已就绪 · 后台托盘待命",
+                    f"复制文本后按 {self.config.hotkey_transform} 即可轨化（托盘可打开控制面板）",
+                    kind="info",
+                    duration_ms=3000,
+                )
+
+    @Slot()
+    def _warmup_engine(self) -> None:
+        self.engine.warmup()
+        self.panel.update_engine_badge()
+
+    def _base_icon_mode(self) -> str:
+        return "watching" if self.config.auto_watch_clipboard else "normal"
+
+    def _update_tray_icon(self, mode: str) -> None:
+        icon = create_tray_icon(mode)
+        self.tray.setIcon(icon)
+        level_name = str(LEVELS[self.config.level]["short_name"])
+        scene_name = SCENES.get(self.config.scene, {}).get("short_name", "自动")
+        watch_tip = " [自动监控中]" if self.config.auto_watch_clipboard else ""
+        self.tray.setToolTip(
+            f"Kiseki-Lang 轨言轨语生成器\n等级: {level_name} · 场景: {scene_name}{watch_tip}\n热键: {self.config.hotkey_transform}"
+        )
+
+    @Slot()
+    def _restore_tray_icon(self) -> None:
+        self._update_tray_icon(self._base_icon_mode())
+
+    def _flash_tray_icon(self) -> None:
+        self._update_tray_icon("flash")
+        self._flash_timer.start(550)
+
+    def _rebuild_tray_menu(self) -> None:
+        self._tray_menu.clear()
+        level_short = str(LEVELS[self.config.level]["short_name"])
+        scene_short = SCENES.get(self.config.scene, {}).get("short_name", "自动")
+
+        header = QAction(
+            f"状态: {level_short} · 场景:{scene_short}", self._tray_menu
+        )
+        header.setEnabled(False)
+        self._tray_menu.addAction(header)
+        self._tray_menu.addSeparator()
+
+        act_transform = QAction(
+            f"⚡ 立即轨化剪贴板 ({self.config.hotkey_transform})", self._tray_menu
+        )
+        act_transform.triggered.connect(self.transform_clipboard)
+        self._tray_menu.addAction(act_transform)
+
+        act_undo = QAction(
+            f"↩ 还原剪贴板原文 ({self.config.hotkey_undo})", self._tray_menu
+        )
+        act_undo.setEnabled(self._last_original_text is not None)
+        act_undo.triggered.connect(self.undo_clipboard)
+        self._tray_menu.addAction(act_undo)
+
+        self._tray_menu.addSeparator()
+
+        level_menu = self._tray_menu.addMenu("🎚 轨化浓度等级")
+        level_group = QActionGroup(level_menu)
+        level_group.setExclusive(True)
+        for lvl_id in LEVEL_ORDER:
+            meta = LEVELS[lvl_id]
+            act = QAction(str(meta["name"]), level_menu, checkable=True)
+            act.setChecked(self.config.level == lvl_id)
+            act.triggered.connect(
+                lambda _checked=False, lid=lvl_id: self.set_level(lid)
+            )
+            level_group.addAction(act)
+            level_menu.addAction(act)
+
+        scene_menu = self._tray_menu.addMenu("🎭 场景配方")
+        scene_group = QActionGroup(scene_menu)
+        scene_group.setExclusive(True)
+        for sc_id in SCENE_ORDER:
+            meta = SCENES[sc_id]
+            act = QAction(meta["name"], scene_menu, checkable=True)
+            act.setChecked(self.config.scene == sc_id)
+            act.triggered.connect(
+                lambda _checked=False, sid=sc_id: self.set_scene(sid)
+            )
+            scene_group.addAction(act)
+            scene_menu.addAction(act)
+
+        act_watch = QAction("👁 自动监控剪贴板 (高危整蛊)", self._tray_menu, checkable=True)
+        act_watch.setChecked(self.config.auto_watch_clipboard)
+        act_watch.triggered.connect(self._toggle_auto_watch)
+        self._tray_menu.addAction(act_watch)
+
+        self._tray_menu.addSeparator()
+
+        act_panel = QAction("🖥 打开导力控制面板", self._tray_menu)
+        act_panel.triggered.connect(self.show_panel)
+        self._tray_menu.addAction(act_panel)
+
+        act_quit = QAction("❌ 退出程序", self._tray_menu)
+        act_quit.triggered.connect(self.quit_app)
+        self._tray_menu.addAction(act_quit)
+
+    def show_panel(self) -> None:
+        self.panel.sync_from_config()
+        self.panel.show()
+        self.panel.raise_()
+        self.panel.activateWindow()
+
+    def set_level(self, level_id: str) -> None:
+        if level_id not in LEVELS:
+            return
+        self.config.level = level_id
+        save_config(self.config)
+        self.panel.sync_from_config()
+        self._update_tray_icon(self._base_icon_mode())
+        self._rebuild_tray_menu()
+        if self.config.show_toast:
+            meta = LEVELS[level_id]
+            self.toast.show_message(
+                f"🎚 已切换至 {meta['name']}",
+                str(meta["description"]),
+                kind="info",
+            )
+
+    def set_scene(self, scene_id: str) -> None:
+        if scene_id not in SCENES:
+            return
+        self.config.scene = scene_id
+        save_config(self.config)
+        self.panel.sync_from_config()
+        self._update_tray_icon(self._base_icon_mode())
+        self._rebuild_tray_menu()
+
+    @Slot(bool)
+    def _toggle_auto_watch(self, checked: bool) -> None:
+        self.config.auto_watch_clipboard = bool(checked)
+        save_config(self.config)
+        self.panel.sync_from_config()
+        self._update_tray_icon(self._base_icon_mode())
+        self._rebuild_tray_menu()
+        if self.config.show_toast:
+            if checked:
+                self.toast.show_message(
+                    "👁 已开启剪贴板自动轨化",
+                    "注意：接下来任何复制的人话都会在后台自动变成轨言轨语！",
+                    kind="error",
+                )
+            else:
+                self.toast.show_message(
+                    "🛡 已关闭剪贴板自动轨化",
+                    f"恢复为手动快捷键触发 ({self.config.hotkey_transform})",
+                    kind="info",
+                )
+
+    @Slot()
+    def _on_panel_config_updated(self) -> None:
+        self._update_tray_icon(self._base_icon_mode())
+        self._rebuild_tray_menu()
+
+    @Slot()
+    def _on_panel_hidden(self) -> None:
+        if not self._first_hide_notified and self.config.show_toast:
+            self._first_hide_notified = True
+            self.toast.show_message(
+                "轨言轨语终端仍在后台托盘运行",
+                f"按 {self.config.hotkey_transform} 随时轨化剪贴板，双击托盘图标可重新打开面板",
+                kind="info",
+            )
+
+    @Slot(QSystemTrayIcon.ActivationReason)
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.show_panel()
+
+    def apply_hotkeys(
+        self,
+        hk_transform: str,
+        hk_cycle: str,
+        hk_undo: str,
+        *,
+        notify_toast: bool = True,
+    ) -> bool:
+        """Register all three global hotkeys and report status in UI."""
+        errors: list[str] = []
+        mapping = [
+            ("transform", hk_transform, "轨化剪贴板"),
+            ("cycle_level", hk_cycle, "切换等级"),
+            ("undo", hk_undo, "还原剪贴板"),
+        ]
+        normalized: dict[str, str] = {}
+        for action_name, shortcut, label in mapping:
+            ok, msg = self.hotkey_manager.register(action_name, shortcut)
+            if ok:
+                normalized[action_name] = msg
+            else:
+                errors.append(f"{label}: {msg}")
+
+        if "transform" in normalized:
+            self.config.hotkey_transform = normalized["transform"]
+        if "cycle_level" in normalized:
+            self.config.hotkey_cycle_level = normalized["cycle_level"]
+        if "undo" in normalized:
+            self.config.hotkey_undo = normalized["undo"]
+        save_config(self.config)
+        self.panel.sync_from_config()
+        self._rebuild_tray_menu()
+        self._update_tray_icon(self._base_icon_mode())
+
+        if errors:
+            err_msg = " | ".join(errors)
+            self._hotkey_init_ok = False
+            self._hotkey_init_msg = err_msg
+            self.panel.set_hotkey_status(False, err_msg)
+            if notify_toast and self.config.show_toast:
+                self.toast.show_message("⚠ 热键注册部分失败", err_msg, kind="error", duration_ms=3500)
+            return False
+
+        ok_msg = (
+            f"热键已生效：轨化 {self.config.hotkey_transform} · "
+            f"换挡 {self.config.hotkey_cycle_level} · "
+            f"还原 {self.config.hotkey_undo}"
+        )
+        self._hotkey_init_ok = True
+        self._hotkey_init_msg = ok_msg
+        self.panel.set_hotkey_status(True, ok_msg)
+        if notify_toast and self.config.show_toast:
+            self.toast.show_message("⌨ 全局热键已更新", ok_msg, kind="success")
+        return True
+
+    @Slot(str, str, str)
+    def _on_hotkeys_apply_requested(
+        self, hk_transform: str, hk_cycle: str, hk_undo: str
+    ) -> None:
+        self.apply_hotkeys(hk_transform, hk_cycle, hk_undo, notify_toast=True)
+
+    @Slot(str)
+    def _on_hotkey_triggered(self, action_name: str) -> None:
+        if action_name == "transform":
+            self.transform_clipboard()
+        elif action_name == "cycle_level":
+            self.cycle_level()
+        elif action_name == "undo":
+            self.undo_clipboard()
+
+    @Slot()
+    def cycle_level(self) -> None:
+        idx = LEVEL_ORDER.index(self.config.level) if self.config.level in LEVEL_ORDER else 0
+        next_level = LEVEL_ORDER[(idx + 1) % len(LEVEL_ORDER)]
+        self.set_level(next_level)
+
+    def _write_clipboard(self, text: str) -> None:
+        clipboard = self.app.clipboard()
+        if clipboard is None:
+            return
+        self._last_written_text = text
+        self._ignore_clipboard_until = time.monotonic() + 0.65
+        clipboard.setText(text)
+
+    def _apply_clipboard_result(self, original: str, res: KisekiResult) -> None:
+        self._last_original_text = original
+        self._write_clipboard(res.transformed)
+        self._rebuild_tray_menu()
+        self._flash_tray_icon()
+
+        if self.config.show_toast:
+            short_lvl = str(LEVELS[self.config.level]["short_name"])
+            scene_short = SCENES.get(res.scene, {}).get("short_name", res.scene)
+            if res.mode == "llm":
+                tag = f"✨ AI轨化完成 [{short_lvl} · {scene_short}]"
+            elif res.mode == "llm_fallback_local":
+                tag = f"⚡ AI超时已自动回退本地 [{short_lvl} · {scene_short}]"
+            else:
+                tag = f"⚡ 剪贴板已轨化 [{short_lvl} · {scene_short}]"
+            self.toast.show_message(tag, res.transformed, kind="success")
+
+    @Slot()
+    def transform_clipboard(self) -> None:
+        """Read clipboard text, transform into 轨言轨语, write back, and show toast."""
+        clipboard = self.app.clipboard()
+        if clipboard is None:
+            return
+        text = clipboard.text()
+        if not text or not text.strip():
+            if self.config.show_toast:
+                self.toast.show_message(
+                    "剪贴板里没有文字",
+                    "先 Ctrl+C 复制一句普通话，再按热键轨化",
+                    kind="info",
+                )
+            return
+
+        if is_already_kiseki(text):
+            if self.config.show_toast:
+                self.toast.show_message(
+                    "这段话已经是纯正轨言轨语了",
+                    text,
+                    kind="info",
+                )
+            return
+
+        if self.config.engine_mode == "llm_with_fallback":
+            self._update_tray_icon("working")
+            if self.config.show_toast:
+                self.toast.show_message(
+                    "✨ 正在吟唱导力术式...",
+                    "正在请求 AI 轨化（失败将自动回退本地）",
+                    kind="working",
+                    duration_ms=4000,
+                )
+            self._start_worker(text, is_sandbox=False, force_llm=True)
+            return
+
+        res = self.engine.transform(
+            text,
+            level=self.config.level,
+            scene=self.config.scene,
+            enable_roll_call=self.config.enable_roll_call,
+            allow_japanese=self.config.allow_japanese,
+            preserve_chat_tokens=self.config.preserve_chat_tokens,
+        )
+        self._apply_clipboard_result(text, res)
+
+    def _start_worker(self, text: str, *, is_sandbox: bool, force_llm: bool) -> None:
+        worker = _LlmTransformWorker(
+            text,
+            self.engine,
+            self.config,
+            is_sandbox=is_sandbox,
+            force_llm=force_llm,
+            parent=self,
+        )
+        self._active_workers.append(worker)
+        worker.completed.connect(
+            lambda res, sb, w=worker: self._on_worker_completed(w, res, sb)
+        )
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        worker.start()
+
+    def _on_worker_completed(
+        self, _worker: _LlmTransformWorker, res: KisekiResult, is_sandbox: bool
+    ) -> None:
+        if is_sandbox:
+            if res.mode == "llm":
+                meta = f"[AI 轨化成功 · {SCENES.get(res.scene, {}).get('short_name', res.scene)}]"
+            else:
+                meta = f"[AI 不可用({res.error}) -> 已回退本地]"
+            self.panel.set_sandbox_ai_result(res.transformed, meta)
+            return
+        self._apply_clipboard_result(res.original, res)
+
+    def _cleanup_worker(self, worker: _LlmTransformWorker) -> None:
+        if worker in self._active_workers:
+            self._active_workers.remove(worker)
+        worker.deleteLater()
+
+    @Slot(str)
+    def _on_llm_sandbox_requested(self, text: str) -> None:
+        self._start_worker(text, is_sandbox=True, force_llm=True)
+
+    @Slot()
+    def _on_check_update_requested(self) -> None:
+        worker = _UpdateCheckWorker(self)
+        self._active_workers.append(worker)
+        worker.completed.connect(self._on_update_checked)
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        worker.start()
+
+    def _on_update_checked(self, info: UpdateInfo) -> None:
+        self.panel.reset_update_button()
+        if not info.ok:
+            ans = QMessageBox.warning(
+                self.panel,
+                "检查更新失败",
+                f"无法连接 GitHub Releases：\n{info.error}\n\n是否用浏览器手动打开 Releases 页面？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                webbrowser.open(info.html_url)
+            return
+
+        if info.has_update:
+            ans = QMessageBox.information(
+                self.panel,
+                f"发现新版本 {info.latest_tag}",
+                f"当前版本：v{info.current_version}\n最新版本：{info.latest_tag}\n\n{info.notes or '点击确定前往下载最新版。'}\n\n是否立即打开下载链接？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                webbrowser.open(info.download_url)
+        else:
+            QMessageBox.information(
+                self.panel,
+                "已是最新版本",
+                f"当前已是「轨言轨语主线」最新版本：{info.latest_tag} (v{info.current_version})",
+            )
+
+    @Slot()
+    def undo_clipboard(self) -> None:
+        """Restore the original clipboard text prior to the last transformation."""
+        if self._last_original_text is None:
+            if self.config.show_toast:
+                self.toast.show_message(
+                    "没有可还原的剪贴板记录",
+                    "先执行一次轨化操作后才可还原",
+                    kind="info",
+                )
+            return
+
+        restored = self._last_original_text
+        self._write_clipboard(restored)
+        if self.config.show_toast:
+            self.toast.show_message(
+                "↩ 已还原剪贴板原文",
+                restored,
+                kind="info",
+            )
+
+    @Slot()
+    def _on_clipboard_changed(self) -> None:
+        if not self.config.auto_watch_clipboard:
+            return
+        if time.monotonic() < self._ignore_clipboard_until:
+            return
+        if self._auto_watch_pending:
+            return
+        clipboard = self.app.clipboard()
+        if clipboard is None:
+            return
+        text = clipboard.text()
+        if not text or not text.strip() or text == self._last_written_text:
+            return
+        self._auto_watch_pending = True
+        QTimer.singleShot(80, self._auto_transform_if_needed)
+
+    @Slot()
+    def _auto_transform_if_needed(self) -> None:
+        self._auto_watch_pending = False
+        if not self.config.auto_watch_clipboard:
+            return
+        if time.monotonic() < self._ignore_clipboard_until:
+            return
+        clipboard = self.app.clipboard()
+        if clipboard is None:
+            return
+        text = clipboard.text()
+        if not text or not text.strip() or text == self._last_written_text:
+            return
+        if is_already_kiseki(text):
+            return
+        self.transform_clipboard()
+
+    @Slot()
+    def cleanup(self) -> None:
+        self.panel.prepare_quit()
+        for worker in list(self._active_workers):
+            if worker.isRunning():
+                worker.wait(1500)
+        self.hotkey_manager.unregister_all()
+        self.tray.hide()
+
+    @Slot()
+    def quit_app(self) -> None:
+        self.panel.prepare_quit()
+        self.panel.close()
+        self.toast.close()
+        self.cleanup()
+        self.app.quit()
+
+
+def _set_windows_app_id() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KisekiLang.TrayApp.1")
+    except Exception:
+        pass
+
+
+def run_tray_app(argv: list[str] | None = None) -> int:
+    """Entrypoint for starting the tray application."""
+    args = argv if argv is not None else sys.argv[1:]
+    if "--tray" in args or "--silent" in args:
+        show_panel = False
+    else:
+        show_panel = "--panel" in args or bool(getattr(sys, "frozen", False))
+
+    _set_windows_app_id()
+    qt_app = QApplication(sys.argv)
+    qt_app.setApplicationName("Kiseki-Lang 轨言轨语生成器")
+    qt_app.setWindowIcon(create_tray_icon("normal"))
+    controller = KisekiTrayApp(qt_app)
+    controller.start(show_panel=show_panel, show_startup_toast=True)
+    return qt_app.exec()
