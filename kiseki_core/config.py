@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from .presets import LEVELS, SCENES
+
+ENGINE_MODES: tuple[str, ...] = ("local", "llm_with_fallback", "llm_only")
+LLM_PROTOCOLS: tuple[str, ...] = ("openai_compat", "anthropic", "gemini")
 
 
 def get_app_dir() -> Path:
@@ -47,11 +50,12 @@ class KisekiConfig:
     hotkey_transform: str = DEFAULT_HOTKEY_TRANSFORM
     hotkey_cycle_level: str = DEFAULT_HOTKEY_CYCLE_LEVEL
     hotkey_undo: str = DEFAULT_HOTKEY_UNDO
-    engine_mode: str = "local"  # "local" | "llm_with_fallback"
+    engine_mode: str = "local"  # "local" | "llm_with_fallback" | "llm_only"
+    llm_provider: str = "openai_compat"  # "openai_compat" | "anthropic" | "gemini"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
-    llm_timeout: float = 15.0
+    llm_timeout: float = 20.0
 
     def normalized(self) -> "KisekiConfig":
         """Sanitize and clamp all fields in-place and return self."""
@@ -59,8 +63,10 @@ class KisekiConfig:
             self.level = "standard"
         if self.scene not in SCENES:
             self.scene = "auto"
-        if self.engine_mode not in ("local", "llm_with_fallback"):
+        if self.engine_mode not in ENGINE_MODES:
             self.engine_mode = "local"
+        if self.llm_provider not in LLM_PROTOCOLS:
+            self.llm_provider = "openai_compat"
 
         self.hotkey_transform = (
             self.hotkey_transform or DEFAULT_HOTKEY_TRANSFORM
@@ -70,17 +76,22 @@ class KisekiConfig:
         ).strip()
         self.hotkey_undo = (self.hotkey_undo or DEFAULT_HOTKEY_UNDO).strip()
 
-        self.llm_base_url = (
-            self.llm_base_url or "https://api.openai.com/v1"
-        ).strip().rstrip("/")
+        default_url = (
+            "https://api.anthropic.com/v1"
+            if self.llm_provider == "anthropic"
+            else "https://generativelanguage.googleapis.com/v1beta"
+            if self.llm_provider == "gemini"
+            else "https://api.openai.com/v1"
+        )
+        self.llm_base_url = (self.llm_base_url or default_url).strip().rstrip("/")
         self.llm_api_key = (self.llm_api_key or "").strip()
         self.llm_model = (self.llm_model or "gpt-4o-mini").strip()
 
         try:
             timeout_val = float(self.llm_timeout)
         except (TypeError, ValueError):
-            timeout_val = 15.0
-        self.llm_timeout = max(3.0, min(60.0, timeout_val))
+            timeout_val = 20.0
+        self.llm_timeout = max(3.0, min(90.0, timeout_val))
         return self
 
 
@@ -108,6 +119,7 @@ def _from_dict(raw: dict[str, Any]) -> KisekiConfig:
         ),
         hotkey_undo=str(raw.get("hotkey_undo", defaults.hotkey_undo)),
         engine_mode=str(raw.get("engine_mode", defaults.engine_mode)),
+        llm_provider=str(raw.get("llm_provider", defaults.llm_provider)),
         llm_base_url=str(raw.get("llm_base_url", defaults.llm_base_url)),
         llm_api_key=str(raw.get("llm_api_key", defaults.llm_api_key)),
         llm_model=str(raw.get("llm_model", defaults.llm_model)),

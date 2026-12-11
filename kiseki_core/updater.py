@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 GITHUB_REPO = "RedRea1ity/alison-vs-kiseki"
 TRACK_PREFIX = "kiseki-v"
-CURRENT_VERSION = "1.1.1"
+CURRENT_VERSION = "1.2.0"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 
 

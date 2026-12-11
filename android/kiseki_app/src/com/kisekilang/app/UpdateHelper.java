@@ -19,7 +19,7 @@ public final class UpdateHelper {
 
     public static final String REPO = "RedRea1ity/alison-vs-kiseki";
     public static final String TRACK_PREFIX = "kiseki-v";
-    public static final String CURRENT_VERSION = "1.1.1";
+    public static final String CURRENT_VERSION = "1.2.0";
     public static final String RELEASES_PAGE = "https://github.com/" + REPO + "/releases";
 
     public static String checkLatestJson() {

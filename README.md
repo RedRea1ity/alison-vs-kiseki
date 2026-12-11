@@ -44,8 +44,11 @@
   - Android 手机端：`kiseki-lang-v*.apk`（约 233 KB，Android 7.0+，提妲像素图标，离线内置词库 + 可选 AI 接口）
   - Windows PC 端：`kiseki-lang-windows-v*.exe`（64 位单文件免安装，双击即用）
 
-> **关于 v1.1.1（1.1-hotfix）检查更新按钮**：  
-> 现已在两款 Android App 与 PC 轨言轨语控制面板顶部加入 **`🔄 检查更新`**。艾莉森端只盯 `alison-v*`，轨言轨语端只盯 `kiseki-v*`；后续发新版本时，各自点一下即可跳转下载覆盖安装——*一切都按计划进行。*
+> **关于 v1.2.0（轨言轨语主线重磅更新）**：  
+> - **三种生成模式随时切换**：`纯规则离线` / `AI 优先（无效自动降级规则）` / `纯 AI（失败直接报错不降级）`。  
+> - **多家主流 AI 接口无缝兼容**：内置 OpenAI、DeepSeek、硅基流动、通义千问、智谱 GLM、Moonshot Kimi、OpenRouter、Anthropic Claude、Google Gemini 及本地 Ollama 预设，支持三大原生协议（OpenAI 兼容 / Anthropic `/messages` / Gemini `:generateContent`）与自定义中转站。  
+> - **一键诊断三件套**：支持**联网查询 API 可用模型列表**（`🔍 查询模型`）、**接口连通性与认证测试**（`🔌 连通测试`）以及**实测生成与延迟统计**（`🧪 生成测试`）。  
+> - **双主线内置检查更新**：顶部 **`🔄 检查更新`** 各自独立追踪 `alison-v*` / `kiseki-v*` 主线 Release，一键跳转下载覆盖安装——*一切都按计划进行。*
 
 ---
 

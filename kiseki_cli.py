@@ -7,11 +7,16 @@ import sys
 from pathlib import Path
 
 from kiseki_core import (
+    ENGINE_MODES,
     LEVEL_ORDER,
+    LLM_PROTOCOLS,
     SCENE_ORDER,
     SCENES,
     KisekiEngine,
+    fetch_models,
     load_config,
+    test_connection,
+    test_generation,
     transform_auto,
 )
 
@@ -135,7 +140,34 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--llm",
         action="store_true",
-        help="强制尝试使用 config.json 中的 OpenAI 兼容接口（失败自动回退本地）",
+        help="等同于 --mode llm_with_fallback（尝试 AI，失败自动降级规则）",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=list(ENGINE_MODES),
+        default=None,
+        help="运行模式: local(纯规则) | llm_with_fallback(AI优先降级规则) | llm_only(纯AI不降级)",
+    )
+    parser.add_argument(
+        "--provider",
+        choices=list(LLM_PROTOCOLS),
+        default=None,
+        help="AI 接口协议: openai_compat | anthropic | gemini",
+    )
+    parser.add_argument(
+        "--list-models",
+        action="store_true",
+        help="联网查询当前配置 API 可用的模型列表",
+    )
+    parser.add_argument(
+        "--test-conn",
+        action="store_true",
+        help="测试当前配置 AI 接口的连通性与认证",
+    )
+    parser.add_argument(
+        "--test-gen",
+        action="store_true",
+        help="运行一次 AI 轨言轨语实测生成并报告耗时",
     )
     parser.add_argument(
         "--meta",
@@ -159,6 +191,63 @@ def main(argv: list[str] | None = None) -> int:
         cfg.enable_roll_call = False
     if args.no_jp:
         cfg.allow_japanese = False
+    if args.provider is not None:
+        cfg.llm_provider = args.provider
+    if args.mode is not None:
+        cfg.engine_mode = args.mode
+    elif args.llm:
+        cfg.engine_mode = "llm_with_fallback"
+
+    if args.list_models:
+        ml = fetch_models(
+            base_url=cfg.llm_base_url,
+            api_key=cfg.llm_api_key,
+            provider=cfg.llm_provider,
+            timeout=cfg.llm_timeout,
+        )
+        if not ml.ok:
+            print(f"查询模型失败: {ml.error}", file=sys.stderr)
+            return 1
+        print(f"共查询到 {len(ml.models)} 个模型 ({ml.latency_ms}ms):")
+        for m in ml.models:
+            print(f"  - {m}")
+        return 0
+
+    if args.test_conn:
+        ct = test_connection(
+            base_url=cfg.llm_base_url,
+            api_key=cfg.llm_api_key,
+            model=cfg.llm_model,
+            provider=cfg.llm_provider,
+            timeout=cfg.llm_timeout,
+        )
+        if not ct.ok:
+            print(f"连通性测试失败: {ct.error}", file=sys.stderr)
+            return 1
+        print(ct.message)
+        return 0
+
+    if args.test_gen:
+        sample = " ".join(args.text) if args.text else "让产品部和工程部下周把方案定下来。"
+        gt = test_generation(
+            sample,
+            base_url=cfg.llm_base_url,
+            api_key=cfg.llm_api_key,
+            model=cfg.llm_model,
+            provider=cfg.llm_provider,
+            level=cfg.level,
+            scene=cfg.scene,
+            allow_japanese=cfg.allow_japanese,
+            enable_roll_call=cfg.enable_roll_call,
+            preserve_chat_tokens=cfg.preserve_chat_tokens,
+            timeout=cfg.llm_timeout,
+        )
+        if not gt.ok:
+            print(f"生成测试失败 ({gt.latency_ms}ms): {gt.error}", file=sys.stderr)
+            return 1
+        print(f"[生成测试通过 · {gt.latency_ms}ms · {gt.provider}/{gt.model}]")
+        print(gt.output)
+        return 0
 
     if args.clip:
         source_text = _read_clipboard()
@@ -181,8 +270,12 @@ def main(argv: list[str] | None = None) -> int:
         engine,
         cfg,
         seed=args.seed,
-        force_llm=bool(args.llm),
+        force_mode=cfg.engine_mode,
     )
+
+    if res.mode == "llm_error":
+        print(f"纯 AI 模式失败（未降级）: {res.error}", file=sys.stderr)
+        return 1
 
     if args.clip:
         _write_clipboard(res.transformed)

@@ -27,9 +27,9 @@ public final class ProcessTextActivity extends Activity {
         KisekiPrefs cfg = KisekiPrefs.load(this);
         KisekiEngine engine = KisekiPrefs.getEngine(this);
 
-        if ("llm_with_fallback".equals(cfg.engineMode)) {
+        if ("llm_with_fallback".equals(cfg.engineMode) || "llm_only".equals(cfg.engineMode)) {
             new Thread(() -> {
-                KisekiEngine.KisekiResult res = LlmClient.transformAuto(src, engine, cfg, null, true);
+                KisekiEngine.KisekiResult res = LlmClient.transformAuto(src, engine, cfg, null, cfg.engineMode);
                 runOnUiThread(() -> complete(src, res, readOnly));
             }).start();
         } else {
@@ -40,15 +40,23 @@ public final class ProcessTextActivity extends Activity {
     }
 
     private void complete(String src, KisekiEngine.KisekiResult res, boolean readOnly) {
+        if ("llm_error".equals(res.mode)) {
+            Toast.makeText(this, "❌ 纯 AI 失败（未降级）: " + res.error, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         if (!readOnly) {
             Intent out = new Intent();
             out.putExtra(Intent.EXTRA_PROCESS_TEXT, res.transformed);
             setResult(RESULT_OK, out);
-            Toast.makeText(this, "⚡ 已原地轨化 (" + KisekiEngine.sceneShortName(res.scene) + ")", Toast.LENGTH_SHORT).show();
+            String tag = "llm".equals(res.mode) ? "✨ AI已原地轨化" : "⚡ 已原地轨化 (" + KisekiEngine.sceneShortName(res.scene) + ")";
+            Toast.makeText(this, tag, Toast.LENGTH_SHORT).show();
         } else {
             KisekiPrefs.saveLastOriginal(this, src);
             ClipboardHelper.writeText(this, "Kiseki-Lang", res.transformed);
-            Toast.makeText(this, "⚡ 已轨化并复制: " + ClipboardHelper.preview(res.transformed), Toast.LENGTH_SHORT).show();
+            String tag = "llm".equals(res.mode) ? "✨ AI已轨化并复制: "
+                    : ("llm_fallback_local".equals(res.mode) ? "⚡ AI异常已降级规则: " : "⚡ 已轨化并复制: ");
+            Toast.makeText(this, tag + ClipboardHelper.preview(res.transformed), Toast.LENGTH_SHORT).show();
         }
         finish();
     }

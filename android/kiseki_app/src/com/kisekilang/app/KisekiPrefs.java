@@ -23,7 +23,8 @@ public final class KisekiPrefs {
     public boolean enableRollCall = true;
     public boolean allowJapanese = true;
     public boolean preserveChatTokens = true;
-    public String engineMode = "local"; // "local" | "llm_with_fallback"
+    public String engineMode = "local"; // "local" | "llm_with_fallback" | "llm_only"
+    public String llmProvider = "openai_compat"; // "openai_compat" | "anthropic" | "gemini"
     public String llmBaseUrl = "https://api.openai.com/v1";
     public String llmApiKey = "";
     public String llmModel = "gpt-4o-mini";
@@ -60,8 +61,16 @@ public final class KisekiPrefs {
         cfg.allowJapanese = sp.getBoolean("allow_japanese", true);
         cfg.preserveChatTokens = sp.getBoolean("preserve_chat_tokens", true);
         cfg.engineMode = sp.getString("engine_mode", "local");
-        if (!"local".equals(cfg.engineMode) && !"llm_with_fallback".equals(cfg.engineMode)) {
+        if (!"local".equals(cfg.engineMode)
+                && !"llm_with_fallback".equals(cfg.engineMode)
+                && !"llm_only".equals(cfg.engineMode)) {
             cfg.engineMode = "local";
+        }
+        cfg.llmProvider = sp.getString("llm_provider", "openai_compat");
+        if (!"openai_compat".equals(cfg.llmProvider)
+                && !"anthropic".equals(cfg.llmProvider)
+                && !"gemini".equals(cfg.llmProvider)) {
+            cfg.llmProvider = "openai_compat";
         }
         cfg.llmBaseUrl = sp.getString("llm_base_url", "https://api.openai.com/v1");
         cfg.llmApiKey = sp.getString("llm_api_key", "");
@@ -78,9 +87,10 @@ public final class KisekiPrefs {
                 .putBoolean("allow_japanese", allowJapanese)
                 .putBoolean("preserve_chat_tokens", preserveChatTokens)
                 .putString("engine_mode", engineMode)
+                .putString("llm_provider", llmProvider)
                 .putString("llm_base_url", llmBaseUrl == null ? "https://api.openai.com/v1" : llmBaseUrl.trim())
                 .putString("llm_api_key", llmApiKey == null ? "" : llmApiKey.trim())
-                .putString("llm_model", llmModel == null || llmModel.trim().isEmpty() ? "gpt-4o-mini" : llmModel.trim())
+                .putString("llm_model", llmModel == null ? "" : llmModel.trim())
                 .apply();
     }
 
@@ -93,6 +103,7 @@ public final class KisekiPrefs {
             obj.put("allowJapanese", allowJapanese);
             obj.put("preserveChatTokens", preserveChatTokens);
             obj.put("engineMode", engineMode);
+            obj.put("llmProvider", llmProvider);
             obj.put("llmBaseUrl", llmBaseUrl);
             obj.put("llmApiKey", llmApiKey);
             obj.put("llmModel", llmModel);
@@ -121,7 +132,15 @@ public final class KisekiPrefs {
             if (obj.has("preserveChatTokens")) preserveChatTokens = obj.optBoolean("preserveChatTokens", preserveChatTokens);
             if (obj.has("engineMode")) {
                 String em = obj.optString("engineMode", engineMode);
-                if ("local".equals(em) || "llm_with_fallback".equals(em)) engineMode = em;
+                if ("local".equals(em) || "llm_with_fallback".equals(em) || "llm_only".equals(em)) {
+                    engineMode = em;
+                }
+            }
+            if (obj.has("llmProvider")) {
+                String pr = obj.optString("llmProvider", llmProvider);
+                if ("openai_compat".equals(pr) || "anthropic".equals(pr) || "gemini".equals(pr)) {
+                    llmProvider = pr;
+                }
             }
             if (obj.has("llmBaseUrl")) llmBaseUrl = obj.optString("llmBaseUrl", llmBaseUrl).trim();
             if (obj.has("llmApiKey")) llmApiKey = obj.optString("llmApiKey", llmApiKey).trim();

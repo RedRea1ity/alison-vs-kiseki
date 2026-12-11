@@ -40,19 +40,24 @@ public final class QuickTileActivity extends Activity {
 
         KisekiPrefs cfg = KisekiPrefs.load(this);
         KisekiEngine engine = KisekiPrefs.getEngine(this);
-        KisekiPrefs.saveLastOriginal(this, clip);
 
-        if ("llm_with_fallback".equals(cfg.engineMode)) {
+        if ("llm_with_fallback".equals(cfg.engineMode) || "llm_only".equals(cfg.engineMode)) {
             new Thread(() -> {
-                KisekiEngine.KisekiResult res = LlmClient.transformAuto(clip, engine, cfg, null, true);
+                KisekiEngine.KisekiResult res = LlmClient.transformAuto(clip, engine, cfg, null, cfg.engineMode);
                 runOnUiThread(() -> {
-                    ClipboardHelper.writeText(this, "Kiseki-Lang", res.transformed);
-                    String tag = "llm".equals(res.mode) ? "✨ AI轨化完成: " : "⚡ 已轨化(本地回退): ";
-                    Toast.makeText(this, tag + ClipboardHelper.preview(res.transformed), Toast.LENGTH_SHORT).show();
+                    if ("llm_error".equals(res.mode)) {
+                        Toast.makeText(this, "❌ 纯 AI 失败（未降级）: " + res.error, Toast.LENGTH_LONG).show();
+                    } else {
+                        KisekiPrefs.saveLastOriginal(this, clip);
+                        ClipboardHelper.writeText(this, "Kiseki-Lang", res.transformed);
+                        String tag = "llm".equals(res.mode) ? "✨ AI轨化完成: " : "⚡ AI无效已降级规则: ";
+                        Toast.makeText(this, tag + ClipboardHelper.preview(res.transformed), Toast.LENGTH_SHORT).show();
+                    }
                     finish();
                 });
             }).start();
         } else {
+            KisekiPrefs.saveLastOriginal(this, clip);
             KisekiEngine.KisekiResult res = engine.transform(
                     clip, cfg.level, cfg.scene, cfg.enableRollCall, cfg.allowJapanese, cfg.preserveChatTokens, null);
             ClipboardHelper.writeText(this, "Kiseki-Lang", res.transformed);

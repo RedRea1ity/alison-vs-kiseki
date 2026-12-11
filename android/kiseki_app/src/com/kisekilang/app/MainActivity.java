@@ -64,6 +64,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void dispatchJs(String fnName, String jsonPayload) {
+        runOnUiThread(() -> webView.evaluateJavascript(
+                "window." + fnName + " && window." + fnName + "(" + JSONObject.quote(jsonPayload) + ")",
+                null));
+    }
+
     public final class Bridge {
 
         @JavascriptInterface
@@ -97,13 +103,29 @@ public final class MainActivity extends Activity {
         public void transformAiSandbox(String text) {
             KisekiPrefs cfg = KisekiPrefs.load(MainActivity.this);
             KisekiEngine engine = KisekiPrefs.getEngine(MainActivity.this);
+            String runMode = "llm_only".equals(cfg.engineMode) ? "llm_only" : "llm_with_fallback";
             new Thread(() -> {
-                KisekiEngine.KisekiResult res = LlmClient.transformAuto(text, engine, cfg, null, true);
-                String payload = resultToJson(res, true);
-                runOnUiThread(() -> webView.evaluateJavascript(
-                        "window.onAiSandboxResult && window.onAiSandboxResult(" + JSONObject.quote(payload) + ")",
-                        null));
+                KisekiEngine.KisekiResult res = LlmClient.transformAuto(text, engine, cfg, null, runMode);
+                dispatchJs("onAiSandboxResult", resultToJson(res, !"llm_error".equals(res.mode)));
             }).start();
+        }
+
+        @JavascriptInterface
+        public void fetchModels() {
+            KisekiPrefs cfg = KisekiPrefs.load(MainActivity.this);
+            new Thread(() -> dispatchJs("onModelsResult", LlmClient.fetchModelsJson(cfg))).start();
+        }
+
+        @JavascriptInterface
+        public void testConnection() {
+            KisekiPrefs cfg = KisekiPrefs.load(MainActivity.this);
+            new Thread(() -> dispatchJs("onConnTestResult", LlmClient.testConnectionJson(cfg))).start();
+        }
+
+        @JavascriptInterface
+        public void testGeneration(String sampleText) {
+            KisekiPrefs cfg = KisekiPrefs.load(MainActivity.this);
+            new Thread(() -> dispatchJs("onGenTestResult", LlmClient.testGenerationJson(sampleText, cfg))).start();
         }
 
         @JavascriptInterface
@@ -119,14 +141,26 @@ public final class MainActivity extends Activity {
             }
             KisekiPrefs cfg = KisekiPrefs.load(MainActivity.this);
             KisekiEngine engine = KisekiPrefs.getEngine(MainActivity.this);
-            KisekiPrefs.saveLastOriginal(MainActivity.this, clip);
 
-            if ("llm_with_fallback".equals(cfg.engineMode)) {
-                showToast("✨ 正在吟唱导力术式...");
+            if ("llm_with_fallback".equals(cfg.engineMode) || "llm_only".equals(cfg.engineMode)) {
+                showToast("llm_only".equals(cfg.engineMode)
+                        ? "✨ 纯 AI 模式请求中（不降级）..."
+                        : "✨ 正在吟唱导力术式...");
                 new Thread(() -> {
-                    KisekiEngine.KisekiResult res = LlmClient.transformAuto(clip, engine, cfg, null, true);
+                    KisekiEngine.KisekiResult res = LlmClient.transformAuto(clip, engine, cfg, null, cfg.engineMode);
+                    if ("llm_error".equals(res.mode)) {
+                        String payload = resultToJson(res, false);
+                        runOnUiThread(() -> {
+                            Toast.makeText(MainActivity.this, "❌ 纯 AI 失败（未降级）: " + res.error, Toast.LENGTH_LONG).show();
+                            webView.evaluateJavascript(
+                                    "window.onClipTransformed && window.onClipTransformed(" + JSONObject.quote(payload) + ")",
+                                    null);
+                        });
+                        return;
+                    }
+                    KisekiPrefs.saveLastOriginal(MainActivity.this, clip);
                     ClipboardHelper.writeText(MainActivity.this, "Kiseki-Lang", res.transformed);
-                    String prefix = "llm".equals(res.mode) ? "✨ AI轨化完成: " : "⚡ AI不可用已回退本地: ";
+                    String prefix = "llm".equals(res.mode) ? "✨ AI轨化完成: " : "⚡ AI无效已降级规则: ";
                     String payload = resultToJson(res, true);
                     runOnUiThread(() -> {
                         Toast.makeText(MainActivity.this, prefix + ClipboardHelper.preview(res.transformed), Toast.LENGTH_SHORT).show();
@@ -138,14 +172,12 @@ public final class MainActivity extends Activity {
                 return;
             }
 
+            KisekiPrefs.saveLastOriginal(MainActivity.this, clip);
             KisekiEngine.KisekiResult res = engine.transform(
                     clip, cfg.level, cfg.scene, cfg.enableRollCall, cfg.allowJapanese, cfg.preserveChatTokens, null);
             ClipboardHelper.writeText(MainActivity.this, "Kiseki-Lang", res.transformed);
             showToast("⚡ 已轨化剪贴板: " + ClipboardHelper.preview(res.transformed));
-            String payload = resultToJson(res, true);
-            runOnUiThread(() -> webView.evaluateJavascript(
-                    "window.onClipTransformed && window.onClipTransformed(" + JSONObject.quote(payload) + ")",
-                    null));
+            dispatchJs("onClipTransformed", resultToJson(res, true));
         }
 
         @JavascriptInterface
@@ -172,12 +204,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface
         public void checkForUpdates() {
-            new Thread(() -> {
-                String json = UpdateHelper.checkLatestJson();
-                runOnUiThread(() -> webView.evaluateJavascript(
-                        "window.onUpdateResult && window.onUpdateResult(" + JSONObject.quote(json) + ")",
-                        null));
-            }).start();
+            new Thread(() -> dispatchJs("onUpdateResult", UpdateHelper.checkLatestJson())).start();
         }
 
         @JavascriptInterface

@@ -18,6 +18,8 @@
   --gold-soft: rgba(229, 184, 75, 0.14);
   --blue: #58a6ff;
   --blue-soft: rgba(88, 166, 255, 0.14);
+  --green: #7ee787;
+  --red: #ff7b72;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
@@ -41,13 +43,13 @@ body {
   color: #f8ebd0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .subtitle { font-size: 11px; color: var(--muted); }
+.header-right { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
 .badge {
   flex-shrink: 0; white-space: nowrap;
   background: var(--gold-soft); color: var(--gold-bright);
   border: 1px solid rgba(229, 184, 75, 0.45);
   border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600;
 }
-.header-right { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
 .upd-btn {
   background: var(--surface); color: #c4cedd; border: 1px solid var(--border-hi);
   border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; white-space: nowrap;
@@ -62,6 +64,7 @@ body {
 .update-banner-title { color: var(--gold-bright); font-weight: 700; margin-bottom: 4px; }
 .update-banner-body { color: #cbd5e6; margin-bottom: 8px; white-space: pre-wrap; }
 .update-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -74,25 +77,21 @@ body {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   margin-bottom: 10px;
 }
-.sec-title {
-  color: var(--gold-bright); font-weight: 700; font-size: 13px;
-  letter-spacing: 0.3px;
-}
+.sec-title { color: var(--gold-bright); font-weight: 700; font-size: 13px; letter-spacing: 0.3px; }
 .sec-action {
   background: transparent; border: none; color: var(--muted);
   font-size: 12px; padding: 2px 6px; border-radius: 6px;
 }
 .sec-action:active { color: var(--text); background: rgba(255,255,255,0.06); }
 
-/* 3-col level switcher */
 .seg {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
   background: var(--surface-2); padding: 4px; border-radius: 10px;
   border: 1px solid var(--border); margin-bottom: 10px;
 }
 .seg button {
   background: transparent; color: var(--muted); border: 1px solid transparent;
-  border-radius: 7px; padding: 8px 4px; font-size: 12px; font-weight: 600;
+  border-radius: 7px; padding: 8px 3px; font-size: 11.5px; font-weight: 600;
   white-space: nowrap; transition: all 0.15s ease;
 }
 .seg button.active {
@@ -101,7 +100,6 @@ body {
 }
 .seg button:active { transform: scale(0.97); }
 
-/* 6-col symmetric scene chips */
 .scene-grid {
   display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px;
   margin-bottom: 12px;
@@ -109,14 +107,12 @@ body {
 .scene-grid button {
   background: var(--surface-2); border: 1px solid var(--border); color: #c4cedd;
   border-radius: 8px; padding: 7px 2px; font-size: 12px; font-weight: 600;
-  white-space: nowrap; text-align: center; transition: all 0.15s ease;
+  white-space: nowrap; text-align: center;
 }
 .scene-grid button.active {
   background: var(--gold-soft); border-color: var(--gold); color: var(--gold-bright);
 }
-.scene-grid button:active { transform: scale(0.96); }
 
-/* Tactile toggle switches */
 .toggles { display: flex; flex-direction: column; gap: 8px; }
 .toggle-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -134,14 +130,9 @@ body {
   width: 16px; height: 16px; border-radius: 50%;
   background: #b8c4d8; transition: 0.18s ease;
 }
-.switch input:checked + .slider {
-  background: rgba(229, 184, 75, 0.35); border-color: var(--gold);
-}
-.switch input:checked + .slider::before {
-  transform: translateX(18px); background: var(--gold-bright);
-}
+.switch input:checked + .slider { background: rgba(229, 184, 75, 0.35); border-color: var(--gold); }
+.switch input:checked + .slider::before { transform: translateX(18px); background: var(--gold-bright); }
 
-/* 5-col preset bar */
 .preset-grid {
   display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
   margin-bottom: 10px;
@@ -154,80 +145,74 @@ body {
 .preset-grid button.active {
   background: var(--blue-soft); border-color: var(--blue); color: #a7d1ff; font-weight: 600;
 }
-.preset-grid button:active { transform: scale(0.96); }
 
-/* Clean meta tag strip (no float!) */
-.meta-tags {
-  display: flex; flex-wrap: wrap; gap: 5px;
-  margin-bottom: 10px; min-height: 22px;
-}
+.meta-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; min-height: 22px; }
 .tag {
   display: inline-flex; align-items: center;
   background: #1a2334; border: 1px solid #2b3850; color: #a6b4cb;
   border-radius: 6px; padding: 2px 7px; font-size: 11px; white-space: nowrap;
 }
-.tag.tag-scene {
-  background: var(--gold-soft); border-color: rgba(229, 184, 75, 0.5);
-  color: var(--gold-bright); font-weight: 600;
-}
-.tag.tag-party {
-  background: var(--blue-soft); border-color: rgba(88, 166, 255, 0.45);
-  color: #9ecbff; font-weight: 600;
-}
+.tag.tag-scene { background: var(--gold-soft); border-color: rgba(229, 184, 75, 0.5); color: var(--gold-bright); font-weight: 600; }
+.tag.tag-party { background: var(--blue-soft); border-color: rgba(88, 166, 255, 0.45); color: #9ecbff; font-weight: 600; }
+.tag.tag-err { background: rgba(248, 81, 73, 0.14); border-color: rgba(248, 81, 73, 0.5); color: var(--red); font-weight: 600; }
 
 .field-lbl {
   display: flex; justify-content: space-between; align-items: center;
   font-size: 11.5px; color: var(--muted); margin: 0 0 5px 2px;
 }
-input[type="text"], input[type="password"], textarea {
+input[type="text"], input[type="password"], select, textarea {
   width: 100%; background: var(--surface-2); color: var(--text);
-  border: 1px solid var(--border); border-radius: 10px; padding: 10px 11px;
-  font-size: 13.5px; font-family: inherit; line-height: 1.5; outline: none;
-  transition: border-color 0.15s ease;
+  border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px;
+  font-size: 13px; font-family: inherit; line-height: 1.45; outline: none;
 }
-input:focus, textarea:focus { border-color: var(--gold); }
+input:focus, select:focus, textarea:focus { border-color: var(--gold); }
 textarea { resize: none; display: block; }
 #sbInput { min-height: 68px; margin-bottom: 10px; }
 #sbOutput {
   min-height: 122px; color: #f6e7c5;
-  border-color: rgba(229, 184, 75, 0.35);
-  background: #0e131e;
+  border-color: rgba(229, 184, 75, 0.35); background: #0e131e;
 }
 
-.btn-grid-3 {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px;
-}
-.btn-grid-2 {
-  display: grid; grid-template-columns: 1fr 1.55fr; gap: 8px; margin-top: 8px;
-}
+.inline-row { display: flex; gap: 6px; align-items: center; }
+.inline-row > :first-child { flex: 1; min-width: 0; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.btn-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.btn-grid-2 { display: grid; grid-template-columns: 1fr 1.55fr; gap: 8px; margin-top: 8px; }
+
 button.btn {
   background: #1a2233; color: var(--text);
   border: 1px solid var(--border-hi); border-radius: 10px;
-  padding: 10px 8px; font-size: 12.5px; font-weight: 600;
+  padding: 9px 8px; font-size: 12px; font-weight: 600;
   white-space: nowrap; transition: transform 0.1s ease, opacity 0.15s ease;
 }
 button.btn:active { transform: scale(0.97); opacity: 0.9; }
+button.btn:disabled { opacity: 0.5; }
 button.btn-primary {
   background: linear-gradient(135deg, #b57c17, #d69c29);
   border-color: var(--gold-bright); color: #11151e; font-weight: 800;
 }
-button.btn-accent {
-  background: #16324f; border-color: var(--blue); color: #d6ebff;
-}
+button.btn-accent { background: #16324f; border-color: var(--blue); color: #d6ebff; }
 
 details summary {
   color: var(--gold-bright); font-weight: 700; font-size: 13px;
   list-style: none; display: flex; justify-content: space-between; align-items: center;
 }
-details summary::after { content: "展开 ▾"; font-size: 11px; color: var(--muted); font-weight: 500; }
+details summary::after { content: "展开配置 ▾"; font-size: 11px; color: var(--muted); font-weight: 500; }
 details[open] summary::after { content: "收起 ▴"; }
 .ai-body { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.ai-status {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px;
+  padding: 8px 10px; font-size: 12px; color: var(--muted); line-height: 1.45;
+  word-break: break-word;
+}
+.ai-status.ok { border-color: rgba(126, 231, 135, 0.45); color: var(--green); }
+.ai-status.error { border-color: rgba(255, 123, 114, 0.5); color: var(--red); }
+.ai-status.info { border-color: rgba(88, 166, 255, 0.45); color: #9ecbff; }
+.fetched-models-wrap { display: none; }
+.fetched-models-wrap.show { display: block; }
 
 .guide-list { display: flex; flex-direction: column; gap: 8px; }
-.guide-item {
-  display: flex; gap: 8px; align-items: flex-start;
-  font-size: 12px; color: #b7c3d6; line-height: 1.5;
-}
+.guide-item { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: #b7c3d6; line-height: 1.5; }
 .guide-num {
   flex-shrink: 0; width: 18px; height: 18px; border-radius: 50%;
   background: var(--gold-soft); border: 1px solid rgba(229, 184, 75, 0.5);
@@ -240,10 +225,10 @@ details[open] summary::after { content: "收起 ▴"; }
   <div class="header">
     <div class="title-wrap">
       <div class="title">KISEKI-LANG // 导力轨化终端</div>
-      <div class="subtitle">轨言轨语主线 · v1.1.1</div>
+      <div class="subtitle">轨言轨语主线 · v1.2.0</div>
     </div>
     <div class="header-right">
-      <div id="modeBadge" class="badge">纯本地离线</div>
+      <div id="modeBadge" class="badge">纯规则离线</div>
       <button id="updBtn" class="upd-btn" onclick="checkUpdate()">🔄 检查更新</button>
     </div>
   </div>
@@ -255,9 +240,15 @@ details[open] summary::after { content: "收起 ▴"; }
   </div>
 
   <div class="card">
-    <div class="sec-head">
-      <div class="sec-title">轨化浓度与场景配方</div>
+    <div class="sec-head"><div class="sec-title">运行模式与轨化配方</div></div>
+    <div class="field-lbl"><span>生成引擎模式（可随时切换）</span></div>
+    <div class="seg" id="engineSeg">
+      <button data-em="local" onclick="setEngineMode('local')">纯规则离线</button>
+      <button data-em="llm_with_fallback" onclick="setEngineMode('llm_with_fallback')">AI优先·降级</button>
+      <button data-em="llm_only" onclick="setEngineMode('llm_only')">纯AI·不降级</button>
     </div>
+
+    <div class="field-lbl"><span>轨化浓度与场景</span></div>
     <div class="seg" id="levelSeg">
       <button data-lvl="mild" onclick="setLevel('mild')">1级·微轨试探</button>
       <button data-lvl="standard" onclick="setLevel('standard')">2级·标准谜语</button>
@@ -278,6 +269,74 @@ details[open] summary::after { content: "收起 ▴"; }
         <span class="switch"><input id="chkPreserve" type="checkbox" onchange="saveFromUi()" /><span class="slider"></span></span>
       </label>
     </div>
+  </div>
+
+  <div class="card">
+    <details id="aiDetails">
+      <summary>AI 多厂商接口配置 · 查模型 · 连通与生成测试</summary>
+      <div class="ai-body">
+        <div class="two-col">
+          <div>
+            <div class="field-lbl"><span>厂商快捷预设</span></div>
+            <select id="providerPreset" onchange="applyProviderPreset()">
+              <option value="">自定义 / 中转站</option>
+              <option value="openai">OpenAI</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="siliconflow">硅基流动</option>
+              <option value="qwen">通义千问</option>
+              <option value="zhipu">智谱 GLM</option>
+              <option value="kimi">Moonshot Kimi</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="anthropic">Claude (Anthropic)</option>
+              <option value="gemini">Gemini (Google)</option>
+              <option value="ollama">Ollama 本地</option>
+            </select>
+          </div>
+          <div>
+            <div class="field-lbl"><span>接口协议</span></div>
+            <select id="llmProvider" onchange="syncLlmInputs()">
+              <option value="openai_compat">OpenAI 兼容</option>
+              <option value="anthropic">Anthropic Claude</option>
+              <option value="gemini">Google Gemini</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <div class="field-lbl"><span>Base URL</span></div>
+          <input id="llmUrl" type="text" placeholder="https://api.openai.com/v1" />
+        </div>
+
+        <div>
+          <div class="field-lbl"><span>模型名称（可手填或联网查询）</span></div>
+          <div class="inline-row">
+            <input id="llmModel" type="text" placeholder="gpt-4o-mini / deepseek-chat / ..." />
+            <button id="btnFetchModels" class="btn" onclick="fetchModels()">🔍 查询模型</button>
+          </div>
+        </div>
+
+        <div id="fetchedWrap" class="fetched-models-wrap">
+          <div class="field-lbl"><span id="fetchedCountLbl">已拉取可用模型（点击选择）</span></div>
+          <select id="fetchedModelsSelect" onchange="pickFetchedModel()"></select>
+        </div>
+
+        <div>
+          <div class="field-lbl"><span>API Key（本地 Ollama 可留空）</span></div>
+          <div class="inline-row">
+            <input id="llmKey" type="password" placeholder="sk-... / AIza..." />
+            <button id="btnToggleKey" class="btn" onclick="toggleKeyVis()">显示</button>
+          </div>
+        </div>
+
+        <div class="btn-grid-3" style="margin-top:2px;">
+          <button id="btnTestConn" class="btn" onclick="testConn()">🔌 连通测试</button>
+          <button id="btnTestGen" class="btn btn-accent" onclick="testGen()">🧪 生成测试</button>
+          <button class="btn btn-primary" onclick="saveLlm()">💾 保存配置</button>
+        </div>
+
+        <div id="aiStatus" class="ai-status">提示：选好厂商预设并填入 Key 后，可先点「查询模型」拉取可用列表，再测试连通与生成效果。</div>
+      </div>
+    </details>
   </div>
 
   <div class="card">
@@ -306,22 +365,6 @@ details[open] summary::after { content: "收起 ▴"; }
   </div>
 
   <div class="card">
-    <details>
-      <summary>可选 AI 轨化增强（OpenAI 兼容）</summary>
-      <div class="ai-body">
-        <div class="seg" style="grid-template-columns:1fr 1fr;margin-bottom:2px;" id="engineSeg">
-          <button data-em="local" onclick="setEngineMode('local')">纯本地离线</button>
-          <button data-em="llm_with_fallback" onclick="setEngineMode('llm_with_fallback')">AI优先 + 本地回退</button>
-        </div>
-        <input id="llmUrl" type="text" placeholder="Base URL: https://api.openai.com/v1" />
-        <input id="llmModel" type="text" placeholder="Model: gpt-4o-mini" />
-        <input id="llmKey" type="password" placeholder="API Key (sk-...)" />
-        <button class="btn btn-primary" onclick="saveLlm()">保存 AI 配置</button>
-      </div>
-    </details>
-  </div>
-
-  <div class="card">
     <div class="sec-head"><div class="sec-title">手机群聊 3 种快捷玩法</div></div>
     <div class="guide-list">
       <div class="guide-item"><span class="guide-num">1</span><span><b>下拉通知栏磁贴</b>：在系统快捷设置编辑添加「轨化剪贴板」，复制人话后下拉点一下即原地轨化。</span></div>
@@ -342,6 +385,19 @@ const PRESETS = [
   ["寒暄", "好久没见，你还好吗？"],
   ["对线", "兄弟你昨晚在群里发的那段话差点把我CPU干烧了 [捂脸]"]
 ];
+const PROVIDER_MAP = {
+  openai:      { protocol: "openai_compat", url: "https://api.openai.com/v1", model: "gpt-4o-mini", name: "OpenAI" },
+  deepseek:    { protocol: "openai_compat", url: "https://api.deepseek.com/v1", model: "deepseek-chat", name: "DeepSeek" },
+  siliconflow: { protocol: "openai_compat", url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-7B-Instruct", name: "硅基流动" },
+  qwen:        { protocol: "openai_compat", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", name: "通义千问" },
+  zhipu:       { protocol: "openai_compat", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", name: "智谱 GLM" },
+  kimi:        { protocol: "openai_compat", url: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", name: "Moonshot Kimi" },
+  openrouter:  { protocol: "openai_compat", url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", name: "OpenRouter" },
+  anthropic:   { protocol: "anthropic",     url: "https://api.anthropic.com/v1", model: "claude-3-5-haiku-latest", name: "Claude" },
+  gemini:      { protocol: "gemini",        url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", name: "Gemini" },
+  ollama:      { protocol: "openai_compat", url: "http://localhost:11434/v1", model: "qwen2.5:7b", name: "Ollama 本地" }
+};
+
 let cfg = {};
 let seed = 1205;
 let activePresetIdx = 1;
@@ -377,7 +433,7 @@ function loadCfg() {
   try {
     cfg = JSON.parse(AndroidBridge.getConfigJson());
   } catch (e) {
-    cfg = { level: "standard", scene: "auto", enableRollCall: true, allowJapanese: true, preserveChatTokens: true, engineMode: "local", llmBaseUrl: "https://api.openai.com/v1", llmModel: "gpt-4o-mini", llmApiKey: "" };
+    cfg = { level: "standard", scene: "auto", enableRollCall: true, allowJapanese: true, preserveChatTokens: true, engineMode: "local", llmProvider: "openai_compat", llmBaseUrl: "https://api.openai.com/v1", llmModel: "gpt-4o-mini", llmApiKey: "" };
   }
   renderCfg();
   refreshSandbox();
@@ -393,10 +449,12 @@ function renderCfg() {
   document.querySelectorAll("#engineSeg button").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.em === (cfg.engineMode || "local"));
   });
-  document.getElementById("modeBadge").textContent = cfg.engineMode === "llm_with_fallback" ? "AI优先+本地" : "纯本地离线";
+  const badgeMap = { local: "纯规则离线", llm_with_fallback: "AI优先·降级", llm_only: "纯AI·不降级" };
+  document.getElementById("modeBadge").textContent = badgeMap[cfg.engineMode] || "纯规则离线";
   document.getElementById("chkRoll").checked = !!cfg.enableRollCall;
   document.getElementById("chkJp").checked = !!cfg.allowJapanese;
   document.getElementById("chkPreserve").checked = !!cfg.preserveChatTokens;
+  document.getElementById("llmProvider").value = cfg.llmProvider || "openai_compat";
   document.getElementById("llmUrl").value = cfg.llmBaseUrl || "https://api.openai.com/v1";
   document.getElementById("llmModel").value = cfg.llmModel || "gpt-4o-mini";
   document.getElementById("llmKey").value = cfg.llmApiKey || "";
@@ -409,7 +467,11 @@ function persistAndRefresh() {
 }
 
 function setLevel(lvl) { cfg.level = lvl; persistAndRefresh(); }
-function setEngineMode(em) { cfg.engineMode = em; persistAndRefresh(); }
+function setEngineMode(em) {
+  cfg.engineMode = em;
+  if (em !== "local") document.getElementById("aiDetails").open = true;
+  persistAndRefresh();
+}
 
 function saveFromUi() {
   cfg.enableRollCall = document.getElementById("chkRoll").checked;
@@ -418,14 +480,139 @@ function saveFromUi() {
   persistAndRefresh();
 }
 
-function saveLlm() {
+function applyProviderPreset() {
+  const key = document.getElementById("providerPreset").value;
+  const p = PROVIDER_MAP[key];
+  if (!p) return;
+  document.getElementById("llmProvider").value = p.protocol;
+  document.getElementById("llmUrl").value = p.url;
+  document.getElementById("llmModel").value = p.model;
+  syncLlmInputs();
+  setAiStatus("info", "已切换预设：" + p.name + "（填入 Key 后点「查询模型」或「连通测试」）");
+}
+
+function syncLlmInputs() {
+  cfg.llmProvider = document.getElementById("llmProvider").value;
   cfg.llmBaseUrl = document.getElementById("llmUrl").value.trim();
   cfg.llmModel = document.getElementById("llmModel").value.trim();
   cfg.llmApiKey = document.getElementById("llmKey").value.trim();
   cfg = JSON.parse(AndroidBridge.saveConfigJson(JSON.stringify(cfg)));
   renderCfg();
+}
+
+function saveLlm() {
+  syncLlmInputs();
+  setAiStatus("ok", "✅ AI 接口配置已保存。");
   AndroidBridge.showToast("AI 配置已保存");
 }
+
+function toggleKeyVis() {
+  const inp = document.getElementById("llmKey");
+  const btn = document.getElementById("btnToggleKey");
+  if (inp.type === "password") { inp.type = "text"; btn.textContent = "隐藏"; }
+  else { inp.type = "password"; btn.textContent = "显示"; }
+}
+
+function setAiBusy(busy) {
+  document.getElementById("btnFetchModels").disabled = busy;
+  document.getElementById("btnTestConn").disabled = busy;
+  document.getElementById("btnTestGen").disabled = busy;
+}
+
+function setAiStatus(kind, msg) {
+  const el = document.getElementById("aiStatus");
+  el.className = "ai-status" + (kind ? " " + kind : "");
+  el.textContent = msg;
+}
+
+function populateFetchedModels(models) {
+  if (!models || !models.length) return;
+  const wrap = document.getElementById("fetchedWrap");
+  const sel = document.getElementById("fetchedModelsSelect");
+  const lbl = document.getElementById("fetchedCountLbl");
+  sel.innerHTML = "";
+  const cur = document.getElementById("llmModel").value.trim();
+  let matchedCur = false;
+  models.forEach(m => {
+    const opt = document.createElement("option");
+    opt.value = m;
+    opt.textContent = m;
+    if (m === cur) { opt.selected = true; matchedCur = true; }
+    sel.appendChild(opt);
+  });
+  if (!matchedCur && !cur) {
+    document.getElementById("llmModel").value = models[0];
+    syncLlmInputs();
+  }
+  lbl.textContent = "已拉取可用模型（共 " + models.length + " 个，点选即填入）";
+  wrap.classList.add("show");
+}
+
+function pickFetchedModel() {
+  const val = document.getElementById("fetchedModelsSelect").value;
+  if (val) {
+    document.getElementById("llmModel").value = val;
+    syncLlmInputs();
+    setAiStatus("info", "已选择模型：" + val);
+  }
+}
+
+function fetchModels() {
+  syncLlmInputs();
+  setAiBusy(true);
+  setAiStatus("info", "⏳ 正在联网查询 API 可用模型列表...");
+  AndroidBridge.fetchModels();
+}
+
+function testConn() {
+  syncLlmInputs();
+  setAiBusy(true);
+  setAiStatus("info", "⏳ 正在测试接口连通性与认证...");
+  AndroidBridge.testConnection();
+}
+
+function testGen() {
+  syncLlmInputs();
+  const sample = document.getElementById("sbInput").value.trim() || "让产品部和工程部下周把方案定下来。";
+  setAiBusy(true);
+  setAiStatus("info", "⏳ 正在发送轨言轨语实测生成请求...");
+  AndroidBridge.testGeneration(sample);
+}
+
+window.onModelsResult = function(jsonStr) {
+  setAiBusy(false);
+  const res = JSON.parse(jsonStr);
+  if (res.ok) {
+    populateFetchedModels(res.models || []);
+    setAiStatus("ok", "✅ 查询成功：" + (res.count || 0) + " 个可用模型（" + res.latencyMs + "ms）");
+  } else {
+    setAiStatus("error", "❌ 查询模型失败：" + (res.error || "未知错误"));
+  }
+};
+
+window.onConnTestResult = function(jsonStr) {
+  setAiBusy(false);
+  const res = JSON.parse(jsonStr);
+  if (res.ok) {
+    if (res.models && res.models.length) populateFetchedModels(res.models);
+    setAiStatus("ok", "✅ " + (res.message || "连通正常"));
+  } else {
+    setAiStatus("error", "❌ 连通性测试失败：" + (res.error || "未知错误"));
+  }
+};
+
+window.onGenTestResult = function(jsonStr) {
+  setAiBusy(false);
+  const res = JSON.parse(jsonStr);
+  if (res.ok) {
+    setAiStatus("ok", "✅ 生成测试通过（" + res.latencyMs + "ms · " + res.model + "），结果已显示在下方沙盒。");
+    document.getElementById("sbOutput").value = res.output || "";
+    const el = document.getElementById("sbMeta");
+    el.innerHTML = '<span class="tag tag-scene">🧪 AI 生成实测 · ' + res.latencyMs + 'ms</span><span class="tag">' + (res.model || "") + '</span>';
+  } else {
+    setAiStatus("error", "❌ 生成测试失败（" + (res.latencyMs || 0) + "ms）：" + (res.error || "未知错误"));
+  }
+};
 
 function clearInput() {
   document.getElementById("sbInput").value = "";
@@ -434,10 +621,7 @@ function clearInput() {
   refreshSandbox();
 }
 
-function reroll() {
-  seed = Math.floor(Math.random() * 999999) + 1;
-  refreshSandbox();
-}
+function reroll() { seed = Math.floor(Math.random() * 999999) + 1; refreshSandbox(); }
 
 function renderMetaTags(res) {
   const el = document.getElementById("sbMeta");
@@ -448,11 +632,13 @@ function renderMetaTags(res) {
     s.textContent = text;
     el.appendChild(s);
   };
-  const tag = res.mode === "llm" ? "✨ AI轨化" : (res.mode === "llm_fallback_local" ? "回退本地" : ("场景 · " + (res.sceneShort || "自动")));
-  add(tag, "tag-scene");
-  if (res.parties && res.parties.length >= 2) {
-    add("报菜名 " + res.parties.length + "方", "tag-party");
+  if (res.mode === "llm_error") {
+    add("❌ 纯 AI 失败（未降级）", "tag-err");
+    return;
   }
+  const tag = res.mode === "llm" ? "✨ AI轨化" : (res.mode === "llm_fallback_local" ? "⚡ AI无效已降级规则" : ("场景 · " + (res.sceneShort || "自动")));
+  add(tag, "tag-scene");
+  if (res.parties && res.parties.length >= 2) add("报菜名 " + res.parties.length + "方", "tag-party");
   (res.elements || []).forEach(item => add(item, ""));
 }
 
@@ -471,25 +657,33 @@ function refreshSandbox() {
 function runAiSandbox() {
   const txt = document.getElementById("sbInput").value.trim();
   if (!txt) return;
-  const el = document.getElementById("sbMeta");
-  el.innerHTML = '<span class="tag tag-scene">✨ 正在吟唱 AI 导力术式...</span>';
+  syncLlmInputs();
+  document.getElementById("sbMeta").innerHTML = '<span class="tag tag-scene">✨ 正在吟唱 AI 导力术式...</span>';
   AndroidBridge.transformAiSandbox(txt);
 }
 
 window.onAiSandboxResult = function(jsonStr) {
   const res = JSON.parse(jsonStr);
-  document.getElementById("sbOutput").value = res.transformed || "";
+  if (res.mode === "llm_error") {
+    document.getElementById("sbOutput").value = "AI 生成失败（纯 AI 模式不降级）：\n" + (res.error || "");
+  } else {
+    document.getElementById("sbOutput").value = res.transformed || "";
+  }
   renderMetaTags(res);
 };
 
 window.onClipTransformed = function(jsonStr) {
   const res = JSON.parse(jsonStr);
-  document.getElementById("sbOutput").value = res.transformed || "";
+  if (res.mode === "llm_error") {
+    document.getElementById("sbOutput").value = "剪贴板纯 AI 轨化失败（未降级）：\n" + (res.error || "");
+  } else {
+    document.getElementById("sbOutput").value = res.transformed || "";
+  }
   renderMetaTags(res);
 };
 
 function copySandbox() { AndroidBridge.copyText(document.getElementById("sbOutput").value); }
-function transformClip() { AndroidBridge.transformClipboard(); }
+function transformClip() { syncLlmInputs(); AndroidBridge.transformClipboard(); }
 function undoClip() { AndroidBridge.undoClipboard(); }
 
 function checkUpdate() {

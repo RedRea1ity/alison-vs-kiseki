@@ -209,13 +209,17 @@ def test_config_roundtrip_and_non_conflicting_defaults(tmp_path):
 
     cfg.level = "abyss"
     cfg.scene = "work"
-    cfg.llm_timeout = 999.0  # should clamp to 60.0
+    cfg.engine_mode = "llm_only"
+    cfg.llm_provider = "anthropic"
+    cfg.llm_timeout = 999.0  # should clamp to 90.0
     save_config(cfg, cfg_file)
 
     loaded = load_config(cfg_file)
     assert loaded.level == "abyss"
     assert loaded.scene == "work"
-    assert loaded.llm_timeout == 60.0
+    assert loaded.engine_mode == "llm_only"
+    assert loaded.llm_provider == "anthropic"
+    assert loaded.llm_timeout == 90.0
 
     cfg_file.write_text("{broken-json", encoding="utf-8")
     fallback = load_config(cfg_file)
@@ -336,5 +340,75 @@ def test_dual_track_updater_semver_and_mocked_releases(monkeypatch):
     assert info.has_update is True
     assert info.latest_tag == "kiseki-v1.2.0"
     assert info.download_url == "https://example.com/kiseki.exe"
+
+
+def test_v120_three_modes_multi_provider_models_and_diagnostics(monkeypatch):
+    import urllib.request
+    from kiseki_core import fetch_models, test_connection, test_generation
+
+    engine = KisekiEngine()
+
+    # 1. Pure AI mode ("llm_only") must NOT silently fall back when API fails
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("KISEKI_API_KEY", raising=False)
+    cfg_only = KisekiConfig(engine_mode="llm_only", llm_api_key="")
+    err_res = transform_auto("今天天气不错。", engine, cfg_only, seed=1)
+    assert err_res.mode == "llm_error"
+    assert err_res.transformed == ""
+    assert err_res.error
+
+    # 2. Mock all 3 protocols (openai_compat, anthropic, gemini) for models + completion + think stripping
+    def fake_urlopen(req, timeout=15.0):
+        url = req.full_url
+        if "anthropic.local" in url and url.endswith("/models"):
+            body = {"data": [{"id": "claude-3-5-haiku-latest"}, {"id": "claude-3-7-sonnet"}]}
+        elif "anthropic.local" in url and url.endswith("/messages"):
+            assert req.headers.get("X-api-key") == "ant-key"
+            body = {"content": [{"type": "text", "text": "呵呵……关于那件事，现在还不是说的时候。"}]}
+        elif "gemini.local" in url and "/models?" in url:
+            body = {
+                "models": [
+                    {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
+                ]
+            }
+        elif "gemini.local" in url and ":generateContent" in url:
+            assert req.headers.get("X-goog-api-key") == "gem-key"
+            body = {"candidates": [{"content": {"parts": [{"text": "<think>思考中</think>台面上确实如此，真相在台面下。"}]}}]}
+        elif "localhost:11434" in url and url.endswith("/models"):
+            body = {"data": [{"id": "qwen2.5:7b"}, {"id": "deepseek-r1:8b"}]}
+        else:
+            body = {"choices": [{"message": {"content": "原来如此……看来演员们都到齐了呢。"}}]}
+
+        class _R:
+            def read(self) -> bytes:
+                return json.dumps(body).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        return _R()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    # Anthropic models + generation test
+    ml_ant = fetch_models(base_url="https://anthropic.local/v1", api_key="ant-key", provider="anthropic")
+    assert ml_ant.ok and "claude-3-5-haiku-latest" in ml_ant.models
+    gt_ant = test_generation("你好", base_url="https://anthropic.local/v1", api_key="ant-key", model="claude-3-5-haiku-latest", provider="anthropic")
+    assert gt_ant.ok and "现在还不是说的时候" in gt_ant.output
+
+    # Gemini models filter + <think> stripping
+    ml_gem = fetch_models(base_url="https://gemini.local/v1beta", api_key="gem-key", provider="gemini")
+    assert ml_gem.ok and ml_gem.models == ["gemini-2.5-flash"]
+    gt_gem = test_generation("今天天气不错", base_url="https://gemini.local/v1beta", api_key="gem-key", model="gemini-2.5-flash", provider="gemini")
+    assert gt_gem.ok and "<think>" not in gt_gem.output and "台面下" in gt_gem.output
+
+    # Localhost Ollama works with empty API key
+    ct_local = test_connection(base_url="http://localhost:11434/v1", api_key="", model="qwen2.5:7b", provider="openai_compat")
+    assert ct_local.ok and ct_local.model_count == 2
+
 
 

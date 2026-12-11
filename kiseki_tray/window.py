@@ -9,6 +9,7 @@ from PySide6.QtGui import QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -26,6 +27,7 @@ from kiseki_core import (
     CURRENT_VERSION,
     LEVEL_ORDER,
     LEVELS,
+    PROVIDER_PRESETS,
     SANDBOX_PRESETS,
     SCENE_ORDER,
     SCENES,
@@ -73,16 +75,23 @@ QLabel#EngineBadge {
     font-size: 11px;
     font-family: "Consolas", "Microsoft YaHei UI", monospace;
 }
-QLineEdit, QPlainTextEdit {
+QLineEdit, QPlainTextEdit, QComboBox {
     background-color: #0B0F17;
     color: #E6EDF3;
     border: 1px solid #2B3445;
     border-radius: 6px;
-    padding: 6px 8px;
+    padding: 5px 8px;
     selection-background-color: #1F6FEB;
 }
-QLineEdit:focus, QPlainTextEdit:focus {
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {
     border-color: #E3B341;
+}
+QComboBox QAbstractItemView {
+    background-color: #131924;
+    color: #E6EDF3;
+    border: 1px solid #2B3445;
+    selection-background-color: #261E0B;
+    selection-color: #F2CC60;
 }
 QPushButton {
     background-color: #1E2636;
@@ -244,6 +253,9 @@ class ControlPanelWindow(QWidget):
     transform_clipboard_requested = Signal()
     undo_clipboard_requested = Signal()
     llm_sandbox_requested = Signal(str)
+    llm_fetch_models_requested = Signal()
+    llm_test_connection_requested = Signal()
+    llm_test_generation_requested = Signal(str)
     check_update_requested = Signal()
     hidden_to_tray = Signal()
 
@@ -412,59 +424,109 @@ class ControlPanelWindow(QWidget):
         hk_layout.addWidget(self._hk_status_lbl)
         body_layout.addWidget(hk_card)
 
-        # 3. Optional LLM card
+        # 3. Multi-provider AI card
         llm_card = QFrame(body)
         llm_card.setProperty("class", "Card")
         llm_layout = QVBoxLayout(llm_card)
         llm_layout.setContentsMargins(12, 10, 12, 10)
         llm_layout.setSpacing(8)
 
-        llm_title = QLabel("可选 AI 轨化增强（OpenAI 兼容接口 · 失败自动回退本地）", llm_card)
+        llm_title = QLabel("AI 引擎与多厂商接口（OpenAI 兼容 / Claude / Gemini / 本地 Ollama）", llm_card)
         llm_title.setProperty("class", "SectionTitle")
         llm_layout.addWidget(llm_title)
 
         mode_row = QHBoxLayout()
         self._mode_group = QButtonGroup(self)
-        self._radio_local = QRadioButton("纯本地离线引擎（零延迟 / 零费用）", llm_card)
-        self._radio_llm = QRadioButton("AI 优先 + 本地自动回退", llm_card)
-        self._mode_group.addButton(self._radio_local)
-        self._mode_group.addButton(self._radio_llm)
-        self._radio_local.toggled.connect(self._on_mode_toggled)
-        self._radio_llm.toggled.connect(self._on_mode_toggled)
-        mode_row.addWidget(self._radio_local)
-        mode_row.addWidget(self._radio_llm)
+        self._radio_local = QRadioButton("纯规则离线", llm_card)
+        self._radio_llm_fallback = QRadioButton("AI 优先（无效自动降级规则）", llm_card)
+        self._radio_llm_only = QRadioButton("纯 AI（失败报错不降级）", llm_card)
+        for rb in (self._radio_local, self._radio_llm_fallback, self._radio_llm_only):
+            self._mode_group.addButton(rb)
+            rb.toggled.connect(self._on_mode_toggled)
+            mode_row.addWidget(rb)
         mode_row.addStretch(1)
         llm_layout.addLayout(mode_row)
 
         llm_grid = QGridLayout()
         llm_grid.setSpacing(6)
+
+        self._preset_combo = QComboBox(llm_card)
+        self._preset_combo.addItem("自定义 / 中转站", None)
+        for preset in PROVIDER_PRESETS:
+            self._preset_combo.addItem(preset["name"], preset)
+        self._preset_combo.currentIndexChanged.connect(self._on_preset_selected)
+
+        self._protocol_combo = QComboBox(llm_card)
+        self._protocol_combo.addItem("OpenAI 兼容 (/chat/completions)", "openai_compat")
+        self._protocol_combo.addItem("Anthropic Claude (/messages)", "anthropic")
+        self._protocol_combo.addItem("Google Gemini (:generateContent)", "gemini")
+        self._protocol_combo.currentIndexChanged.connect(self._on_protocol_changed)
+
         self._llm_url_edit = QLineEdit(llm_card)
         self._llm_url_edit.setPlaceholderText("https://api.openai.com/v1")
-        self._llm_model_edit = QLineEdit(llm_card)
-        self._llm_model_edit.setPlaceholderText("gpt-4o-mini")
+
+        self._llm_model_combo = QComboBox(llm_card)
+        self._llm_model_combo.setEditable(True)
+        self._llm_model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        if self._llm_model_combo.lineEdit() is not None:
+            self._llm_model_combo.lineEdit().setPlaceholderText("输入或点击右侧查询模型")
+
+        self._fetch_models_btn = QPushButton("🔍 查询模型", llm_card)
+        self._fetch_models_btn.clicked.connect(self._on_fetch_models)
+
         self._llm_key_edit = QLineEdit(llm_card)
         self._llm_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self._llm_key_edit.setPlaceholderText("留空则尝试读取 OPENAI_API_KEY / KISEKI_API_KEY")
+        self._llm_key_edit.setPlaceholderText("API Key（本地 Ollama 可留空，或读环境变量）")
 
         self._toggle_key_btn = QPushButton("显示", llm_card)
         self._toggle_key_btn.setCheckable(True)
         self._toggle_key_btn.toggled.connect(self._on_toggle_key_visibility)
 
-        save_llm_btn = QPushButton("保存 AI 配置", llm_card)
-        save_llm_btn.clicked.connect(self._on_save_llm)
+        llm_grid.addWidget(QLabel("厂商预设:", llm_card), 0, 0)
+        llm_grid.addWidget(self._preset_combo, 0, 1)
+        llm_grid.addWidget(QLabel("接口协议:", llm_card), 0, 2)
+        llm_grid.addWidget(self._protocol_combo, 0, 3)
 
-        llm_grid.addWidget(QLabel("Base URL:", llm_card), 0, 0)
-        llm_grid.addWidget(self._llm_url_edit, 0, 1, 1, 3)
-        llm_grid.addWidget(QLabel("Model:", llm_card), 1, 0)
-        llm_grid.addWidget(self._llm_model_edit, 1, 1)
-        llm_grid.addWidget(QLabel("API Key:", llm_card), 1, 2)
+        llm_grid.addWidget(QLabel("Base URL:", llm_card), 1, 0)
+        llm_grid.addWidget(self._llm_url_edit, 1, 1, 1, 3)
+
+        llm_grid.addWidget(QLabel("模型 Model:", llm_card), 2, 0)
+        model_box = QHBoxLayout()
+        model_box.setSpacing(4)
+        model_box.addWidget(self._llm_model_combo, 1)
+        model_box.addWidget(self._fetch_models_btn)
+        llm_grid.addLayout(model_box, 2, 1, 1, 3)
+
+        llm_grid.addWidget(QLabel("API Key:", llm_card), 3, 0)
         key_box = QHBoxLayout()
         key_box.setSpacing(4)
         key_box.addWidget(self._llm_key_edit, 1)
         key_box.addWidget(self._toggle_key_btn)
-        llm_grid.addLayout(key_box, 1, 3)
-        llm_grid.addWidget(save_llm_btn, 2, 3)
+        llm_grid.addLayout(key_box, 3, 1, 1, 3)
         llm_layout.addLayout(llm_grid)
+
+        llm_btns = QHBoxLayout()
+        llm_btns.setSpacing(6)
+        self._test_conn_btn = QPushButton("🔌 连通性测试", llm_card)
+        self._test_conn_btn.clicked.connect(self._on_test_conn)
+        self._test_gen_btn = QPushButton("🧪 生成测试", llm_card)
+        self._test_gen_btn.setObjectName("AccentBtn")
+        self._test_gen_btn.clicked.connect(self._on_test_gen)
+        save_llm_btn = QPushButton("💾 保存 AI 配置", llm_card)
+        save_llm_btn.clicked.connect(self._on_save_llm)
+        llm_btns.addWidget(self._test_conn_btn)
+        llm_btns.addWidget(self._test_gen_btn)
+        llm_btns.addStretch(1)
+        llm_btns.addWidget(save_llm_btn)
+        llm_layout.addLayout(llm_btns)
+
+        self._llm_status_lbl = QLabel(
+            "提示：选择厂商预设并填入 Key 后，可先点「查询模型」拉取可用列表，再做连通性与生成测试。",
+            llm_card,
+        )
+        self._llm_status_lbl.setProperty("class", "Muted")
+        self._llm_status_lbl.setWordWrap(True)
+        llm_layout.addWidget(self._llm_status_lbl)
         body_layout.addWidget(llm_card)
 
         # 4. Sandbox card
@@ -533,11 +595,12 @@ class ControlPanelWindow(QWidget):
         root_layout.addWidget(scroll, 1)
 
     def update_engine_badge(self) -> None:
-        mode_tag = (
-            "AI增强+本地回退"
-            if self.config.engine_mode == "llm_with_fallback"
-            else "纯本地离线"
-        )
+        if self.config.engine_mode == "llm_only":
+            mode_tag = "纯 AI 模式"
+        elif self.config.engine_mode == "llm_with_fallback":
+            mode_tag = "AI优先+降级"
+        else:
+            mode_tag = "纯规则离线"
         self._engine_badge.setText(f"分词: {self.engine.backend_name} · {mode_tag}")
 
     def _refresh_scene_chips(self) -> None:
@@ -566,13 +629,19 @@ class ControlPanelWindow(QWidget):
             self._hk_cycle_edit.setText(self.config.hotkey_cycle_level)
             self._hk_undo_edit.setText(self.config.hotkey_undo)
 
-            if self.config.engine_mode == "llm_with_fallback":
-                self._radio_llm.setChecked(True)
+            if self.config.engine_mode == "llm_only":
+                self._radio_llm_only.setChecked(True)
+            elif self.config.engine_mode == "llm_with_fallback":
+                self._radio_llm_fallback.setChecked(True)
             else:
                 self._radio_local.setChecked(True)
 
+            proto_idx = self._protocol_combo.findData(self.config.llm_provider)
+            if proto_idx >= 0:
+                self._protocol_combo.setCurrentIndex(proto_idx)
+
             self._llm_url_edit.setText(self.config.llm_base_url)
-            self._llm_model_edit.setText(self.config.llm_model)
+            self._llm_model_combo.setEditText(self.config.llm_model)
             self._llm_key_edit.setText(self.config.llm_api_key)
             self.update_engine_badge()
         finally:
@@ -626,13 +695,74 @@ class ControlPanelWindow(QWidget):
         self.config.auto_watch_clipboard = self._chk_auto_watch.isChecked()
         self._commit_config()
 
+    def set_llm_status(self, kind: str, message: str) -> None:
+        color = "#7EE787" if kind == "ok" else ("#FF7B72" if kind == "error" else "#79C0FF")
+        self._llm_status_lbl.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self._llm_status_lbl.setText(message)
+
+    def populate_models(self, models: list[str]) -> None:
+        current = self._llm_model_combo.currentText().strip()
+        self._llm_model_combo.clear()
+        for m in models:
+            self._llm_model_combo.addItem(m)
+        if current:
+            idx = self._llm_model_combo.findText(current)
+            if idx >= 0:
+                self._llm_model_combo.setCurrentIndex(idx)
+            else:
+                self._llm_model_combo.setEditText(current)
+        elif models:
+            self._llm_model_combo.setCurrentIndex(0)
+            self.config.llm_model = models[0]
+            save_config(self.config)
+
+    def set_llm_busy(self, busy: bool) -> None:
+        self._fetch_models_btn.setEnabled(not busy)
+        self._test_conn_btn.setEnabled(not busy)
+        self._test_gen_btn.setEnabled(not busy)
+
     def _on_mode_toggled(self) -> None:
         if self._syncing:
             return
-        self.config.engine_mode = (
-            "llm_with_fallback" if self._radio_llm.isChecked() else "local"
-        )
+        if self._radio_llm_only.isChecked():
+            self.config.engine_mode = "llm_only"
+        elif self._radio_llm_fallback.isChecked():
+            self.config.engine_mode = "llm_with_fallback"
+        else:
+            self.config.engine_mode = "local"
         self._commit_config()
+
+    def _on_preset_selected(self, index: int) -> None:
+        if self._syncing:
+            return
+        preset = self._preset_combo.itemData(index)
+        if not isinstance(preset, dict):
+            return
+        self._syncing = True
+        try:
+            proto_idx = self._protocol_combo.findData(preset["protocol"])
+            if proto_idx >= 0:
+                self._protocol_combo.setCurrentIndex(proto_idx)
+            self._llm_url_edit.setText(preset["base_url"])
+            self._llm_model_combo.setEditText(preset["default_model"])
+        finally:
+            self._syncing = False
+        self._sync_llm_inputs_to_config()
+        self.set_llm_status("info", f"已切换厂商预设：{preset['name']}（请填入 API Key 后测试）")
+
+    def _on_protocol_changed(self, _index: int) -> None:
+        if self._syncing:
+            return
+        self._sync_llm_inputs_to_config()
+
+    def _sync_llm_inputs_to_config(self) -> None:
+        self.config.llm_provider = str(self._protocol_combo.currentData() or "openai_compat")
+        self.config.llm_base_url = self._llm_url_edit.text().strip()
+        self.config.llm_model = self._llm_model_combo.currentText().strip()
+        self.config.llm_api_key = self._llm_key_edit.text().strip()
+        save_config(self.config)
+        self.update_engine_badge()
+        self.config_updated.emit()
 
     def _on_toggle_key_visibility(self, checked: bool) -> None:
         self._llm_key_edit.setEchoMode(
@@ -641,11 +771,27 @@ class ControlPanelWindow(QWidget):
         self._toggle_key_btn.setText("隐藏" if checked else "显示")
 
     def _on_save_llm(self) -> None:
-        self.config.llm_base_url = self._llm_url_edit.text().strip()
-        self.config.llm_model = self._llm_model_edit.text().strip()
-        self.config.llm_api_key = self._llm_key_edit.text().strip()
-        self._commit_config()
-        self._sb_meta_lbl.setText("AI 配置已保存")
+        self._sync_llm_inputs_to_config()
+        self.set_llm_status("ok", "AI 接口配置已保存。")
+
+    def _on_fetch_models(self) -> None:
+        self._sync_llm_inputs_to_config()
+        self.set_llm_busy(True)
+        self.set_llm_status("info", "⏳ 正在联网查询可用模型列表...")
+        self.llm_fetch_models_requested.emit()
+
+    def _on_test_conn(self) -> None:
+        self._sync_llm_inputs_to_config()
+        self.set_llm_busy(True)
+        self.set_llm_status("info", "⏳ 正在测试接口连通性与认证...")
+        self.llm_test_connection_requested.emit()
+
+    def _on_test_gen(self) -> None:
+        self._sync_llm_inputs_to_config()
+        sample = self._sandbox_input.toPlainText().strip() or _DEFAULT_SANDBOX_TEXT
+        self.set_llm_busy(True)
+        self.set_llm_status("info", "⏳ 正在发送轨言轨语实测生成请求...")
+        self.llm_test_generation_requested.emit(sample)
 
     def _on_apply_hotkeys(self) -> None:
         self.hotkeys_apply_requested.emit(

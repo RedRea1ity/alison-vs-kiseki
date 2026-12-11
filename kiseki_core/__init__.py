@@ -7,6 +7,8 @@ from .config import (
     DEFAULT_HOTKEY_CYCLE_LEVEL,
     DEFAULT_HOTKEY_TRANSFORM,
     DEFAULT_HOTKEY_UNDO,
+    ENGINE_MODES,
+    LLM_PROTOCOLS,
     KisekiConfig,
     get_app_dir,
     get_resource_path,
@@ -14,7 +16,18 @@ from .config import (
     save_config,
 )
 from .engine import KisekiEngine, KisekiResult, get_default_engine, is_already_kiseki, transform_text
-from .llm_client import LLMClientError, transform_auto, transform_with_llm
+from .llm_client import (
+    PROVIDER_PRESETS,
+    ConnectionTestResult,
+    GenerationTestResult,
+    LLMClientError,
+    ModelListResult,
+    fetch_models,
+    test_connection,
+    test_generation,
+    transform_auto,
+    transform_with_llm,
+)
 from .presets import LEVEL_ORDER, LEVELS, SANDBOX_PRESETS, SCENE_ORDER, SCENES
 from .updater import (
     CURRENT_VERSION,
@@ -28,17 +41,23 @@ from .updater import (
 
 __all__ = [
     "CURRENT_VERSION",
+    "ConnectionTestResult",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_HOTKEY_CYCLE_LEVEL",
     "DEFAULT_HOTKEY_TRANSFORM",
     "DEFAULT_HOTKEY_UNDO",
+    "ENGINE_MODES",
     "GITHUB_REPO",
+    "GenerationTestResult",
     "KisekiConfig",
     "KisekiEngine",
     "KisekiResult",
     "LEVELS",
     "LEVEL_ORDER",
     "LLMClientError",
+    "LLM_PROTOCOLS",
+    "ModelListResult",
+    "PROVIDER_PRESETS",
     "RELEASES_PAGE",
     "SANDBOX_PRESETS",
     "SCENES",
@@ -47,12 +66,15 @@ __all__ = [
     "UpdateInfo",
     "check_for_updates",
     "compare_versions",
+    "fetch_models",
     "get_app_dir",
     "get_default_engine",
     "get_resource_path",
     "is_already_kiseki",
     "load_config",
     "save_config",
+    "test_connection",
+    "test_generation",
     "transform_auto",
     "transform_text",
     "transform_with_llm",

@@ -17,14 +17,20 @@ from kiseki_core import (
     LEVELS,
     SCENE_ORDER,
     SCENES,
+    ConnectionTestResult,
+    GenerationTestResult,
     KisekiConfig,
     KisekiEngine,
     KisekiResult,
+    ModelListResult,
     UpdateInfo,
     check_for_updates,
+    fetch_models,
     is_already_kiseki,
     load_config,
     save_config,
+    test_connection,
+    test_generation,
     transform_auto,
 )
 from .hotkeys import GlobalHotkeyManager
@@ -44,7 +50,7 @@ class _LlmTransformWorker(QThread):
         config: KisekiConfig,
         *,
         is_sandbox: bool = False,
-        force_llm: bool = False,
+        force_mode: str | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -52,16 +58,67 @@ class _LlmTransformWorker(QThread):
         self._engine = engine
         self._config = config
         self._is_sandbox = is_sandbox
-        self._force_llm = force_llm
+        self._force_mode = force_mode
 
     def run(self) -> None:
         res = transform_auto(
             self._text,
             self._engine,
             self._config,
-            force_llm=self._force_llm,
+            force_mode=self._force_mode,
         )
         self.completed.emit(res, self._is_sandbox)
+
+
+class _LlmDiagWorker(QThread):
+    """Background worker for model discovery, connectivity test, and generation test."""
+
+    completed = Signal(str, object)
+
+    def __init__(
+        self,
+        kind: str,
+        config: KisekiConfig,
+        *,
+        sample_text: str = "",
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._kind = kind
+        self._config = config
+        self._sample_text = sample_text
+
+    def run(self) -> None:
+        if self._kind == "models":
+            res: object = fetch_models(
+                base_url=self._config.llm_base_url,
+                api_key=self._config.llm_api_key,
+                provider=self._config.llm_provider,
+                timeout=self._config.llm_timeout,
+            )
+        elif self._kind == "conn":
+            res = test_connection(
+                base_url=self._config.llm_base_url,
+                api_key=self._config.llm_api_key,
+                model=self._config.llm_model,
+                provider=self._config.llm_provider,
+                timeout=self._config.llm_timeout,
+            )
+        else:
+            res = test_generation(
+                self._sample_text,
+                base_url=self._config.llm_base_url,
+                api_key=self._config.llm_api_key,
+                model=self._config.llm_model,
+                provider=self._config.llm_provider,
+                level=self._config.level,
+                scene=self._config.scene,
+                allow_japanese=self._config.allow_japanese,
+                enable_roll_call=self._config.enable_roll_call,
+                preserve_chat_tokens=self._config.preserve_chat_tokens,
+                timeout=self._config.llm_timeout,
+            )
+        self.completed.emit(self._kind, res)
 
 
 class _UpdateCheckWorker(QThread):
@@ -122,6 +179,9 @@ class KisekiTrayApp(QObject):
         self.panel.transform_clipboard_requested.connect(self.transform_clipboard)
         self.panel.undo_clipboard_requested.connect(self.undo_clipboard)
         self.panel.llm_sandbox_requested.connect(self._on_llm_sandbox_requested)
+        self.panel.llm_fetch_models_requested.connect(self._on_llm_fetch_models)
+        self.panel.llm_test_connection_requested.connect(self._on_llm_test_conn)
+        self.panel.llm_test_generation_requested.connect(self._on_llm_test_gen)
         self.panel.check_update_requested.connect(self._on_check_update_requested)
         self.panel.hidden_to_tray.connect(self._on_panel_hidden)
         self.tray.activated.connect(self._on_tray_activated)
@@ -242,6 +302,22 @@ class KisekiTrayApp(QObject):
             scene_group.addAction(act)
             scene_menu.addAction(act)
 
+        mode_menu = self._tray_menu.addMenu("⚙ 生成模式")
+        mode_group = QActionGroup(mode_menu)
+        mode_group.setExclusive(True)
+        for m_id, m_label in (
+            ("local", "纯规则离线"),
+            ("llm_with_fallback", "AI优先 · 无效自动降级规则"),
+            ("llm_only", "纯 AI · 失败不降级"),
+        ):
+            act = QAction(m_label, mode_menu, checkable=True)
+            act.setChecked(self.config.engine_mode == m_id)
+            act.triggered.connect(
+                lambda _checked=False, mid=m_id: self.set_engine_mode(mid)
+            )
+            mode_group.addAction(act)
+            mode_menu.addAction(act)
+
         act_watch = QAction("👁 自动监控剪贴板 (高危整蛊)", self._tray_menu, checkable=True)
         act_watch.setChecked(self.config.auto_watch_clipboard)
         act_watch.triggered.connect(self._toggle_auto_watch)
@@ -283,6 +359,15 @@ class KisekiTrayApp(QObject):
         if scene_id not in SCENES:
             return
         self.config.scene = scene_id
+        save_config(self.config)
+        self.panel.sync_from_config()
+        self._update_tray_icon(self._base_icon_mode())
+        self._rebuild_tray_menu()
+
+    def set_engine_mode(self, mode_id: str) -> None:
+        if mode_id not in ("local", "llm_with_fallback", "llm_only"):
+            return
+        self.config.engine_mode = mode_id
         save_config(self.config)
         self.panel.sync_from_config()
         self._update_tray_icon(self._base_icon_mode())
@@ -417,6 +502,17 @@ class KisekiTrayApp(QObject):
         clipboard.setText(text)
 
     def _apply_clipboard_result(self, original: str, res: KisekiResult) -> None:
+        if res.mode == "llm_error":
+            self._restore_tray_icon()
+            if self.config.show_toast:
+                self.toast.show_message(
+                    "❌ 纯 AI 模式生成失败（未降级）",
+                    res.error or "请检查 AI 接口配置与网络",
+                    kind="error",
+                    duration_ms=4200,
+                )
+            return
+
         self._last_original_text = original
         self._write_clipboard(res.transformed)
         self._rebuild_tray_menu()
@@ -428,7 +524,7 @@ class KisekiTrayApp(QObject):
             if res.mode == "llm":
                 tag = f"✨ AI轨化完成 [{short_lvl} · {scene_short}]"
             elif res.mode == "llm_fallback_local":
-                tag = f"⚡ AI超时已自动回退本地 [{short_lvl} · {scene_short}]"
+                tag = f"⚡ AI异常已降级规则 [{short_lvl} · {scene_short}]"
             else:
                 tag = f"⚡ 剪贴板已轨化 [{short_lvl} · {scene_short}]"
             self.toast.show_message(tag, res.transformed, kind="success")
@@ -458,16 +554,21 @@ class KisekiTrayApp(QObject):
                 )
             return
 
-        if self.config.engine_mode == "llm_with_fallback":
+        if self.config.engine_mode in ("llm_with_fallback", "llm_only"):
             self._update_tray_icon("working")
             if self.config.show_toast:
+                hint = (
+                    "纯 AI 模式请求中（不降级）"
+                    if self.config.engine_mode == "llm_only"
+                    else "正在请求 AI 轨化（无效将自动降级规则）"
+                )
                 self.toast.show_message(
                     "✨ 正在吟唱导力术式...",
-                    "正在请求 AI 轨化（失败将自动回退本地）",
+                    hint,
                     kind="working",
                     duration_ms=4000,
                 )
-            self._start_worker(text, is_sandbox=False, force_llm=True)
+            self._start_worker(text, is_sandbox=False, force_mode=self.config.engine_mode)
             return
 
         res = self.engine.transform(
@@ -480,13 +581,13 @@ class KisekiTrayApp(QObject):
         )
         self._apply_clipboard_result(text, res)
 
-    def _start_worker(self, text: str, *, is_sandbox: bool, force_llm: bool) -> None:
+    def _start_worker(self, text: str, *, is_sandbox: bool, force_mode: str | None) -> None:
         worker = _LlmTransformWorker(
             text,
             self.engine,
             self.config,
             is_sandbox=is_sandbox,
-            force_llm=force_llm,
+            force_mode=force_mode,
             parent=self,
         )
         self._active_workers.append(worker)
@@ -502,20 +603,82 @@ class KisekiTrayApp(QObject):
         if is_sandbox:
             if res.mode == "llm":
                 meta = f"[AI 轨化成功 · {SCENES.get(res.scene, {}).get('short_name', res.scene)}]"
+                self.panel.set_sandbox_ai_result(res.transformed, meta)
+            elif res.mode == "llm_error":
+                meta = f"[❌ 纯 AI 失败: {res.error}]"
+                self.panel.set_sandbox_ai_result(f"AI 生成失败（未降级）：\n{res.error}", meta)
             else:
-                meta = f"[AI 不可用({res.error}) -> 已回退本地]"
-            self.panel.set_sandbox_ai_result(res.transformed, meta)
+                meta = f"[AI 不可用({res.error}) -> 已降级规则]"
+                self.panel.set_sandbox_ai_result(res.transformed, meta)
             return
         self._apply_clipboard_result(res.original, res)
 
-    def _cleanup_worker(self, worker: _LlmTransformWorker) -> None:
+    def _cleanup_worker(self, worker: QThread) -> None:
         if worker in self._active_workers:
             self._active_workers.remove(worker)
         worker.deleteLater()
 
     @Slot(str)
     def _on_llm_sandbox_requested(self, text: str) -> None:
-        self._start_worker(text, is_sandbox=True, force_llm=True)
+        mode = "llm_only" if self.config.engine_mode == "llm_only" else "llm_with_fallback"
+        self._start_worker(text, is_sandbox=True, force_mode=mode)
+
+    def _start_diag_worker(self, kind: str, sample_text: str = "") -> None:
+        worker = _LlmDiagWorker(kind, self.config, sample_text=sample_text, parent=self)
+        self._active_workers.append(worker)
+        worker.completed.connect(self._on_diag_completed)
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        worker.start()
+
+    @Slot()
+    def _on_llm_fetch_models(self) -> None:
+        self._start_diag_worker("models")
+
+    @Slot()
+    def _on_llm_test_conn(self) -> None:
+        self._start_diag_worker("conn")
+
+    @Slot(str)
+    def _on_llm_test_gen(self, sample_text: str) -> None:
+        self._start_diag_worker("gen", sample_text=sample_text)
+
+    def _on_diag_completed(self, kind: str, result: object) -> None:
+        self.panel.set_llm_busy(False)
+        if kind == "models" and isinstance(result, ModelListResult):
+            if result.ok:
+                self.panel.populate_models(result.models)
+                self.panel.set_llm_status(
+                    "ok",
+                    f"✅ 查询成功：获取到 {len(result.models)} 个模型（{result.latency_ms}ms），已在下拉框中加载。",
+                )
+            else:
+                self.panel.set_llm_status("error", f"❌ 查询模型失败：{result.error}")
+            return
+
+        if kind == "conn" and isinstance(result, ConnectionTestResult):
+            if result.ok:
+                if result.models:
+                    self.panel.populate_models(result.models)
+                self.panel.set_llm_status("ok", f"✅ {result.message}")
+            else:
+                self.panel.set_llm_status("error", f"❌ 连通性测试失败：{result.error}")
+            return
+
+        if kind == "gen" and isinstance(result, GenerationTestResult):
+            if result.ok:
+                self.panel.set_llm_status(
+                    "ok",
+                    f"✅ 生成测试通过（{result.latency_ms}ms · {result.model}），结果已写入下方沙盒。",
+                )
+                self.panel.set_sandbox_ai_result(
+                    result.output,
+                    f"[🧪 AI 生成测试通过 · {result.latency_ms}ms · {result.model}]",
+                )
+            else:
+                self.panel.set_llm_status(
+                    "error",
+                    f"❌ 生成测试失败（{result.latency_ms}ms）：{result.error}",
+                )
 
     @Slot()
     def _on_check_update_requested(self) -> None:
