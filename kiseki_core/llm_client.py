@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from typing import Any
 
 from .config import KisekiConfig
 from .engine import KisekiEngine, KisekiResult
@@ -91,14 +92,22 @@ PROVIDER_PRESETS: list[dict[str, str]] = [
 ]
 
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_VERSION_SUFFIX_RE = re.compile(r"/v\d+(?:beta\d*)?$", re.IGNORECASE)
 
 
 class LLMClientError(RuntimeError):
     """Raised when an LLM API call cannot complete."""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        is_html: bool = False,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.is_html = is_html
 
 
 @dataclass
@@ -108,6 +117,8 @@ class ModelListResult:
     latency_ms: int = 0
     endpoint: str = ""
     error: str | None = None
+    is_html: bool = False
+    status_code: int | None = None
 
 
 @dataclass
@@ -166,6 +177,14 @@ def resolve_api_key(
     return ""
 
 
+def _looks_like_html(text: str, content_type: str = "") -> bool:
+    ct = (content_type or "").lower()
+    if "text/html" in ct or "application/xhtml" in ct:
+        return True
+    trimmed = (text or "").lstrip().lower()
+    return trimmed.startswith(("<!doctype", "<html", "<head", "<body", "<script"))
+
+
 def _http_json(
     url: str,
     *,
@@ -173,9 +192,12 @@ def _http_json(
     headers: dict[str, str] | None = None,
     payload: dict | None = None,
     timeout: float = 15.0,
-) -> tuple[dict, int]:
+) -> tuple[Any, int]:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    req_headers = {"User-Agent": "KisekiLang-Client/1.2.0"}
+    req_headers = {
+        "Accept": "application/json",
+        "User-Agent": "KisekiLang-Client/1.2.1",
+    }
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
@@ -184,33 +206,47 @@ def _http_json(
     try:
         with urllib.request.urlopen(req, timeout=max(3.0, float(timeout))) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
+            resp_headers = getattr(resp, "headers", None)
+            content_type = resp_headers.get("Content-Type", "") if resp_headers else ""
             elapsed_ms = int((time.perf_counter() - start) * 1000)
     except urllib.error.HTTPError as exc:
         detail = ""
+        ct = exc.headers.get("Content-Type", "") if exc.headers else ""
         try:
-            detail = exc.read().decode("utf-8", errors="replace")[:200]
+            detail = exc.read().decode("utf-8", errors="replace")
         except Exception:
             pass
+        if _looks_like_html(detail, ct):
+            raise LLMClientError(
+                f"HTTP {exc.code}: 接口返回了 HTML 网页而非 JSON（请检查 Base URL 是否缺少 /v1 或被防火墙拦截）",
+                status_code=exc.code,
+                is_html=True,
+            ) from exc
         raise LLMClientError(
-            f"HTTP {exc.code}: {detail or exc.reason}", status_code=exc.code
+            f"HTTP {exc.code}: {detail[:180] or exc.reason}",
+            status_code=exc.code,
         ) from exc
     except urllib.error.URLError as exc:
         raise LLMClientError(f"网络请求失败: {exc.reason}") from exc
     except Exception as exc:
         raise LLMClientError(f"请求异常: {exc}") from exc
 
+    if _looks_like_html(raw, content_type):
+        raise LLMClientError(
+            f"接口返回了 HTML 网页而非 JSON（常见原因：Base URL 填成官网首页或缺少 /v1、接口路径不匹配、或被 Cloudflare 拦截；请求地址: {url}）",
+            is_html=True,
+        )
+
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise LLMClientError(f"响应不是有效 JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise LLMClientError("响应 JSON 根节点不是对象")
+        preview = raw.strip()[:100].replace("\n", " ")
+        raise LLMClientError(f"响应不是有效 JSON（{exc.msg}），返回片段：{preview}") from exc
     return parsed, elapsed_ms
 
 
 def _clean_model_output(text: str) -> str:
-    cleaned = _THINK_TAG_RE.sub("", text or "").strip()
-    return cleaned
+    return _THINK_TAG_RE.sub("", text or "").strip()
 
 
 def _normalize_openai_base(base_url: str) -> str:
@@ -234,6 +270,39 @@ def _normalize_gemini_base(base_url: str) -> str:
     if url.endswith("/models"):
         url = url[: -len("/models")].rstrip("/")
     return url
+
+
+def _candidate_endpoints(base: str, leaf: str, default_version: str = "/v1") -> list[str]:
+    """Build ordered endpoint candidates, prioritizing versioned API paths when version suffix is absent."""
+    if _VERSION_SUFFIX_RE.search(base):
+        return [f"{base}{leaf}"]
+    return [f"{base}{default_version}{leaf}", f"{base}{leaf}"]
+
+
+def _extract_models_from_payload(data: Any) -> list[str]:
+    models: list[str] = []
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, str) and item.strip():
+                models.append(item.strip())
+            elif isinstance(item, dict):
+                mid = item.get("id") or item.get("name")
+                if mid:
+                    models.append(str(mid).strip())
+        return sorted(set(models))
+
+    if isinstance(data, dict):
+        for key in ("data", "models"):
+            arr = data.get(key)
+            if isinstance(arr, list):
+                for item in arr:
+                    if isinstance(item, str) and item.strip():
+                        models.append(item.strip())
+                    elif isinstance(item, dict):
+                        mid = item.get("id") or item.get("name")
+                        if mid:
+                            models.append(str(mid).strip())
+    return sorted(set(models))
 
 
 def _build_user_prompt(
@@ -265,81 +334,97 @@ def fetch_models(
     provider: str = "openai_compat",
     timeout: float = 12.0,
 ) -> ModelListResult:
-    """Query the remote API for its available model list."""
+    """Query the remote API for its available model list with smart /v1 fallback."""
     key = resolve_api_key(api_key, provider=provider, base_url=base_url)
     if not key and not _is_local_url(base_url):
         return ModelListResult(ok=False, error="未配置 API Key（本地 Ollama 可留空）")
 
     try:
         if provider == "anthropic":
-            endpoint = f"{_normalize_anthropic_base(base_url)}/models"
-            headers = {
-                "x-api-key": key,
-                "anthropic-version": "2023-06-01",
-            }
-            data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
-            raw_list = data.get("data") or []
-            models = [str(item["id"]).strip() for item in raw_list if isinstance(item, dict) and item.get("id")]
-            return ModelListResult(ok=True, models=sorted(set(models)), latency_ms=ms, endpoint=endpoint)
+            base = _normalize_anthropic_base(base_url)
+            headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+            candidates = _candidate_endpoints(base, "/models", "/v1")
+            last_err: LLMClientError | None = None
+            for endpoint in candidates:
+                try:
+                    data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
+                    models = _extract_models_from_payload(data)
+                    return ModelListResult(ok=True, models=models, latency_ms=ms, endpoint=endpoint)
+                except LLMClientError as exc:
+                    last_err = exc
+                    if not exc.is_html and exc.status_code not in (404, 405):
+                        break
+            return ModelListResult(
+                ok=False,
+                endpoint=candidates[0],
+                error=str(last_err) if last_err else "查询 Claude 模型失败",
+                is_html=bool(last_err and last_err.is_html),
+                status_code=last_err.status_code if last_err else None,
+            )
 
         if provider == "gemini":
-            endpoint = f"{_normalize_gemini_base(base_url)}/models?pageSize=100"
+            base = _normalize_gemini_base(base_url)
             headers = {"x-goog-api-key": key} if key else {}
-            data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
-            raw_list = data.get("models") or []
-            models: list[str] = []
-            for item in raw_list:
-                if not isinstance(item, dict):
-                    continue
-                methods = item.get("supportedGenerationMethods") or []
-                if methods and "generateContent" not in methods:
-                    continue
-                name = str(item.get("name") or "").strip()
-                if name.startswith("models/"):
-                    name = name[len("models/") :]
-                if name:
-                    models.append(name)
-            return ModelListResult(ok=True, models=sorted(set(models)), latency_ms=ms, endpoint=endpoint)
+            candidates = _candidate_endpoints(base, "/models?pageSize=100", "/v1beta")
+            last_err = None
+            for endpoint in candidates:
+                try:
+                    data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
+                    raw_list = data.get("models") if isinstance(data, dict) else []
+                    models: list[str] = []
+                    for item in raw_list or []:
+                        if not isinstance(item, dict):
+                            continue
+                        methods = item.get("supportedGenerationMethods") or []
+                        if methods and "generateContent" not in methods:
+                            continue
+                        name = str(item.get("name") or "").strip()
+                        if name.startswith("models/"):
+                            name = name[len("models/") :]
+                        if name:
+                            models.append(name)
+                    return ModelListResult(ok=True, models=sorted(set(models)), latency_ms=ms, endpoint=endpoint)
+                except LLMClientError as exc:
+                    last_err = exc
+                    if not exc.is_html and exc.status_code not in (404, 405):
+                        break
+            return ModelListResult(
+                ok=False,
+                endpoint=candidates[0],
+                error=str(last_err) if last_err else "查询 Gemini 模型失败",
+                is_html=bool(last_err and last_err.is_html),
+                status_code=last_err.status_code if last_err else None,
+            )
 
-        # OpenAI-compatible (OpenAI, DeepSeek, Qwen, Zhipu, Kimi, SiliconFlow, OpenRouter, Ollama, relays)
+        # OpenAI-compatible (tries /v1/models first if user omitted version suffix!)
         base = _normalize_openai_base(base_url)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        candidates = [f"{base}/models"]
-        if not base.endswith("/v1") and not re.search(r"/v\d+$", base):
-            candidates.append(f"{base}/v1/models")
+        candidates = _candidate_endpoints(base, "/models", "/v1")
 
-        last_err: LLMClientError | None = None
+        last_err = None
         for endpoint in candidates:
             try:
                 data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
-                models = []
-                if isinstance(data.get("data"), list):
-                    for item in data["data"]:
-                        if isinstance(item, dict) and item.get("id"):
-                            models.append(str(item["id"]).strip())
-                elif isinstance(data.get("models"), list):
-                    for item in data["models"]:
-                        if isinstance(item, dict):
-                            mid = item.get("id") or item.get("name")
-                            if mid:
-                                models.append(str(mid).strip())
+                models = _extract_models_from_payload(data)
                 return ModelListResult(
                     ok=True,
-                    models=sorted(set(models)),
+                    models=models,
                     latency_ms=ms,
                     endpoint=endpoint,
                 )
             except LLMClientError as exc:
                 last_err = exc
-                if exc.status_code not in (404, 405):
+                if not exc.is_html and exc.status_code not in (404, 405):
                     break
         return ModelListResult(
             ok=False,
             endpoint=candidates[0],
             error=str(last_err) if last_err else "查询模型列表失败",
+            is_html=bool(last_err and last_err.is_html),
+            status_code=last_err.status_code if last_err else None,
         )
     except LLMClientError as exc:
-        return ModelListResult(ok=False, error=str(exc))
+        return ModelListResult(ok=False, error=str(exc), is_html=exc.is_html, status_code=exc.status_code)
 
 
 def transform_with_llm(
@@ -375,7 +460,7 @@ def transform_with_llm(
     )
 
     if provider == "anthropic":
-        endpoint = f"{_normalize_anthropic_base(base_url)}/messages"
+        base = _normalize_anthropic_base(base_url)
         payload = {
             "model": clean_model,
             "max_tokens": 512,
@@ -388,7 +473,18 @@ def transform_with_llm(
             "x-api-key": resolved_key,
             "anthropic-version": "2023-06-01",
         }
-        parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+        parsed = None
+        last_err: LLMClientError | None = None
+        for endpoint in _candidate_endpoints(base, "/messages", "/v1"):
+            try:
+                parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+                break
+            except LLMClientError as exc:
+                last_err = exc
+                if not exc.is_html and exc.status_code not in (404, 405):
+                    raise
+        if not isinstance(parsed, dict):
+            raise last_err or LLMClientError("Claude 响应异常")
         blocks = parsed.get("content") or []
         parts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
         cleaned = _clean_model_output("\n".join(parts))
@@ -398,7 +494,8 @@ def transform_with_llm(
 
     if provider == "gemini":
         model_id = clean_model[len("models/") :] if clean_model.startswith("models/") else clean_model
-        endpoint = f"{_normalize_gemini_base(base_url)}/models/{urllib.parse.quote(model_id, safe='')}:generateContent"
+        base = _normalize_gemini_base(base_url)
+        leaf = f"/models/{urllib.parse.quote(model_id, safe='')}:generateContent"
         payload = {
             "systemInstruction": {"parts": [{"text": KISEKI_SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -407,7 +504,18 @@ def transform_with_llm(
         headers = {"Content-Type": "application/json"}
         if resolved_key:
             headers["x-goog-api-key"] = resolved_key
-        parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+        parsed = None
+        last_err = None
+        for endpoint in _candidate_endpoints(base, leaf, "/v1beta"):
+            try:
+                parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+                break
+            except LLMClientError as exc:
+                last_err = exc
+                if not exc.is_html and exc.status_code not in (404, 405):
+                    raise
+        if not isinstance(parsed, dict):
+            raise last_err or LLMClientError("Gemini 响应异常")
         try:
             cands = parsed["candidates"]
             parts = cands[0]["content"]["parts"]
@@ -420,7 +528,7 @@ def transform_with_llm(
         return cleaned
 
     # OpenAI-compatible protocol
-    endpoint = f"{_normalize_openai_base(base_url)}/chat/completions"
+    base = _normalize_openai_base(base_url)
     payload = {
         "model": clean_model,
         "messages": [
@@ -432,7 +540,19 @@ def transform_with_llm(
     headers = {"Content-Type": "application/json"}
     if resolved_key:
         headers["Authorization"] = f"Bearer {resolved_key}"
-    parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+
+    parsed = None
+    last_err = None
+    for endpoint in _candidate_endpoints(base, "/chat/completions", "/v1"):
+        try:
+            parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+            break
+        except LLMClientError as exc:
+            last_err = exc
+            if not exc.is_html and exc.status_code not in (404, 405):
+                raise
+    if not isinstance(parsed, dict):
+        raise last_err or LLMClientError("模型响应异常")
 
     try:
         msg = parsed["choices"][0]["message"]
@@ -462,7 +582,7 @@ def test_connection(
     provider: str = "openai_compat",
     timeout: float = 12.0,
 ) -> ConnectionTestResult:
-    """Verify API connectivity & authentication; falls back to minimal ping if /models is unsupported."""
+    """Verify API connectivity & auth; falls back to completion probe if /models is unavailable/HTML."""
     ml = fetch_models(base_url=base_url, api_key=api_key, provider=provider, timeout=timeout)
     if ml.ok:
         return ConnectionTestResult(
@@ -473,8 +593,8 @@ def test_connection(
             message=f"接口连通正常（{ml.latency_ms}ms · 发现 {len(ml.models)} 个模型）",
         )
 
-    # Some OpenAI-compat relays don't implement GET /models (404/405); verify via tiny completion
-    if ml.error and any(code in ml.error for code in ("HTTP 404", "HTTP 405", "HTTP 501")):
+    # Some relays don't expose /models or serve SPA HTML on /models; verify via lightweight completion
+    if ml.is_html or ml.status_code in (404, 405, 501):
         start = time.perf_counter()
         try:
             _ = transform_with_llm(

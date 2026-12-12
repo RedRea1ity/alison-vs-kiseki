@@ -411,4 +411,71 @@ def test_v120_three_modes_multi_provider_models_and_diagnostics(monkeypatch):
     assert ct_local.ok and ct_local.model_count == 2
 
 
+def test_v121_html_spa_fallback_and_v1_auto_resolution(monkeypatch):
+    import urllib.request
+    from kiseki_core import fetch_models, test_connection
+
+    class _MockResp:
+        def __init__(self, body: str, content_type: str = "application/json") -> None:
+            self._body = body
+            self.headers = {"Content-Type": content_type}
+
+        def read(self) -> bytes:
+            return self._body.encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    # Case 1: User omits /v1 on a NewAPI/OneAPI relay where /models returns HTML 200 but /v1/models works
+    def relay_urlopen(req, timeout=15.0):
+        url = req.full_url
+        if url == "https://relay.example.com/v1/models":
+            return _MockResp(json.dumps({"data": [{"id": "deepseek-chat"}, {"id": "gpt-4o-mini"}]}))
+        if url == "https://relay.example.com/v1/chat/completions":
+            return _MockResp(json.dumps({"choices": [{"message": {"content": "台面下早有安排。"}}]}))
+        return _MockResp("<!doctype html><html><body>SPA Home</body></html>", "text/html")
+
+    monkeypatch.setattr(urllib.request, "urlopen", relay_urlopen)
+    ml = fetch_models(base_url="https://relay.example.com", api_key="sk-relay", provider="openai_compat")
+    assert ml.ok is True
+    assert "deepseek-chat" in ml.models
+    assert ml.endpoint == "https://relay.example.com/v1/models"
+
+    # Case 2: Relay returns HTML on /models (and /v1/models) but works on /v1/chat/completions
+    def no_models_urlopen(req, timeout=15.0):
+        url = req.full_url
+        if url.endswith("/chat/completions"):
+            return _MockResp(json.dumps({"choices": [{"message": {"content": "原来如此……"}}]}))
+        return _MockResp("<!doctype html><html><body>No Models Endpoint</body></html>", "text/html")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_models_urlopen)
+    ct = test_connection(base_url="https://onlychat.example.com", api_key="sk-x", model="gpt-4o-mini", provider="openai_compat")
+    assert ct.ok is True
+    assert "对话探测成功" in ct.message
+
+    # Case 3: Pure HTML webpage URL gives friendly Chinese diagnosis instead of raw JSON crash
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=15.0: _MockResp("<!doctype html><html><body>Website</body></html>", "text/html"),
+    )
+    bad = fetch_models(base_url="https://website.example.com/v1", api_key="sk-x", provider="openai_compat")
+    assert bad.ok is False
+    assert "HTML" in (bad.error or "")
+
+    # Case 4: Top-level JSON array response from /models parses cleanly
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=15.0: _MockResp(json.dumps([{"id": "custom-model-a"}, "custom-model-b"])),
+    )
+    arr_res = fetch_models(base_url="https://array.example.com/v1", api_key="sk-x", provider="openai_compat")
+    assert arr_res.ok is True
+    assert arr_res.models == ["custom-model-a", "custom-model-b"]
+
+
+
 
