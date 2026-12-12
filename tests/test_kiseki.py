@@ -477,5 +477,187 @@ def test_v121_html_spa_fallback_and_v1_auto_resolution(monkeypatch):
     assert arr_res.models == ["custom-model-a", "custom-model-b"]
 
 
+def test_v130_auto_routing_tideverse_sanitization_and_non_chat_filtering(monkeypatch):
+    import urllib.error
+    import urllib.request
+    from kiseki_core import (
+        LLMClientError,
+        fetch_models,
+        filter_chat_models,
+        is_non_chat_model,
+        sanitize_base_url,
+        test_generation,
+        transform_with_llm,
+    )
+
+    # 1. URL sanitization strips pasted dashboard / pricing / docs paths and leaf endpoints
+    assert sanitize_base_url("https://www.tideverse.cn/pricing") == "https://www.tideverse.cn"
+    assert sanitize_base_url("https://www.tideverse.cn/docs/quickstart") == "https://www.tideverse.cn"
+    assert sanitize_base_url("https://www.tideverse.cn/v1/chat/completions/") == "https://www.tideverse.cn/v1"
+    assert sanitize_base_url("www.tideverse.cn/v1") == "https://www.tideverse.cn/v1"
+
+    # 2. Non-chat model filtering drops image/video/embedding models and blocks generation on them
+    mixed = [
+        "gemini-3-pro-image",
+        "gemini-3.1-flash-image-preview",
+        "Seedance 2.0",
+        "gpt-image-2.6",
+        "text-embedding-3-small",
+        "gemini-2.5-flash",
+        "claude-sonnet-4-6",
+        "deepseek-v4.1-flash",
+    ]
+    chat_only, dropped = filter_chat_models(mixed)
+    assert chat_only == ["claude-sonnet-4-6", "deepseek-v4.1-flash", "gemini-2.5-flash"]
+    assert dropped == 5
+    assert is_non_chat_model("gemini-3-pro-image") is True
+    assert is_non_chat_model("gemini-2.5-flash") is False
+
+    with pytest.raises(LLMClientError, match="绘图/视频/嵌入模型"):
+        transform_with_llm(
+            "今天天气不错",
+            base_url="https://www.tideverse.cn/v1",
+            api_key="sk-test",
+            model="gemini-3-pro-image",
+            provider="auto",
+        )
+
+    class _MockResp:
+        def __init__(self, body: str, content_type: str = "application/json") -> None:
+            self._body = body
+            self.headers = {"Content-Type": content_type}
+
+        def read(self) -> bytes:
+            return self._body.encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    # 3. TideVerse-like relay where /v1beta/models ONLY returns image Gemini models:
+    #    Even if user selected "gemini" protocol with /v1beta, it automatically falls back to /v1/models (or /api/pricing)!
+    def tideverse_mock(req, timeout=15.0):
+        url = req.full_url
+        if "/v1beta/models" in url:
+            return _MockResp(
+                json.dumps(
+                    {
+                        "models": [
+                            {"name": "models/gemini-3-pro-image", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-3.1-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    }
+                )
+            )
+        if url == "https://www.tideverse.cn/v1/models":
+            return _MockResp(
+                json.dumps(
+                    {
+                        "data": [
+                            {"id": "gemini-3-pro-image"},
+                            {"id": "Seedance 2.0"},
+                            {"id": "gemini-2.5-flash"},
+                            {"id": "claude-sonnet-4-6"},
+                            {"id": "deepseek-v4.1-flash"},
+                        ]
+                    }
+                )
+            )
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b'{"error":"not found"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", tideverse_mock)
+    ml_gem_relay = fetch_models(
+        base_url="https://www.tideverse.cn/v1beta",
+        api_key="sk-tide",
+        provider="gemini",
+    )
+    assert ml_gem_relay.ok is True
+    assert ml_gem_relay.models == ["claude-sonnet-4-6", "deepseek-v4.1-flash", "gemini-2.5-flash"]
+    assert ml_gem_relay.filtered_non_chat == 2
+    assert "自动路由" in ml_gem_relay.source_note
+
+    # 4. Auto-routing relay with empty /v1/models falls back to New-API /api/pricing catalog
+    def pricing_fallback_mock(req, timeout=15.0):
+        url = req.full_url
+        if url == "https://relay-pricing.example.com/v1/models":
+            return _MockResp(json.dumps({"data": []}))
+        if url == "https://relay-pricing.example.com/api/pricing":
+            return _MockResp(
+                json.dumps(
+                    {
+                        "data": [
+                            {"model_name": "gemini-2.5-flash", "supported_endpoint_types": ["openai"]},
+                            {"model_name": "gemini-3-pro-image", "supported_endpoint_types": ["gemini"]},
+                            {"model_name": "Seedance 2.0", "supported_endpoint_types": ["openai-video"]},
+                        ]
+                    }
+                )
+            )
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", pricing_fallback_mock)
+    ml_pricing = fetch_models(
+        base_url="https://relay-pricing.example.com/pricing",
+        api_key="sk-tide",
+        provider="auto",
+    )
+    assert ml_pricing.ok is True
+    assert ml_pricing.models == ["gemini-2.5-flash"]
+    assert "/api/pricing" in ml_pricing.source_note
+
+    # 5. Auto-routing completion: Claude falls back from /chat/completions (404) -> /messages;
+    #    Responses-only GPT falls back to /responses; 401 stops immediately without retrying.
+    called_urls: list[str] = []
+
+    def auto_route_completion_mock(req, timeout=15.0):
+        url = req.full_url
+        called_urls.append(url)
+        if "authfail.example.com" in url:
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(b'{"error":"invalid token"}'))
+        if url.endswith("/v1/messages"):
+            return _MockResp(json.dumps({"content": [{"type": "text", "text": "呵呵……台面下的安排，已然就绪。"}]}))
+        if url.endswith("/v1/responses"):
+            return _MockResp(json.dumps({"output_text": "原来如此……看来演员们都到齐了呢。"}))
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b'{"error":"use native route"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", auto_route_completion_mock)
+
+    gt_claude = test_generation(
+        "今天天气不错",
+        base_url="https://smart-relay.example.com/pricing",
+        api_key="sk-tide",
+        model="claude-sonnet-4-6",
+        provider="auto",
+    )
+    assert gt_claude.ok is True
+    assert gt_claude.route_used == "auto->anthropic"
+    assert "台面下" in gt_claude.output
+
+    gt_resp = test_generation(
+        "今天天气不错",
+        base_url="https://smart-relay.example.com/v1",
+        api_key="sk-tide",
+        model="gpt-6-luna",
+        provider="auto",
+    )
+    assert gt_resp.ok is True
+    assert gt_resp.route_used == "auto->responses"
+    assert "演员们都到齐了" in gt_resp.output
+
+    called_urls.clear()
+    gt_401 = test_generation(
+        "今天天气不错",
+        base_url="https://authfail.example.com/v1",
+        api_key="sk-bad",
+        model="claude-sonnet-4-6",
+        provider="auto",
+    )
+    assert gt_401.ok is False
+    assert len(called_urls) == 1  # Must not spam retries on 401 invalid token
+
+
+
 
 

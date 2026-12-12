@@ -33,6 +33,7 @@ from kiseki_core import (
     SCENES,
     KisekiConfig,
     KisekiEngine,
+    is_non_chat_model,
     save_config,
 )
 from .icons import create_tray_icon
@@ -431,7 +432,7 @@ class ControlPanelWindow(QWidget):
         llm_layout.setContentsMargins(12, 10, 12, 10)
         llm_layout.setSpacing(8)
 
-        llm_title = QLabel("AI 引擎与多厂商接口（OpenAI 兼容 / Claude / Gemini / 本地 Ollama）", llm_card)
+        llm_title = QLabel("AI 引擎与多厂商接口（自动路由中转 / OpenAI / Claude / Gemini / Ollama）", llm_card)
         llm_title.setProperty("class", "SectionTitle")
         llm_layout.addWidget(llm_title)
 
@@ -457,6 +458,7 @@ class ControlPanelWindow(QWidget):
         self._preset_combo.currentIndexChanged.connect(self._on_preset_selected)
 
         self._protocol_combo = QComboBox(llm_card)
+        self._protocol_combo.addItem("自动路由 (推荐 · 兼容中转站)", "auto")
         self._protocol_combo.addItem("OpenAI 兼容 (/chat/completions)", "openai_compat")
         self._protocol_combo.addItem("Anthropic Claude (/messages)", "anthropic")
         self._protocol_combo.addItem("Google Gemini (:generateContent)", "gemini")
@@ -521,7 +523,7 @@ class ControlPanelWindow(QWidget):
         llm_layout.addLayout(llm_btns)
 
         self._llm_status_lbl = QLabel(
-            "提示：选择厂商预设并填入 Key 后，可先点「查询模型」拉取可用列表，再做连通性与生成测试。",
+            "提示：中转站（如潮汐宇宙 TideVerse / New-API / OpenRouter）推荐选「自动路由」，可直接粘贴官网地址或 /v1，自动过滤绘图/视频模型。",
             llm_card,
         )
         self._llm_status_lbl.setProperty("class", "Muted")
@@ -705,16 +707,24 @@ class ControlPanelWindow(QWidget):
         self._llm_model_combo.clear()
         for m in models:
             self._llm_model_combo.addItem(m)
-        if current:
+        if models and (not current or is_non_chat_model(current)):
+            preferred = next(
+                (m for m in ("gemini-2.5-flash", "gpt-4o-mini", "deepseek-chat") if m in models),
+                models[0],
+            )
+            idx = self._llm_model_combo.findText(preferred)
+            if idx >= 0:
+                self._llm_model_combo.setCurrentIndex(idx)
+            else:
+                self._llm_model_combo.setEditText(preferred)
+            self.config.llm_model = preferred
+            save_config(self.config)
+        elif current:
             idx = self._llm_model_combo.findText(current)
             if idx >= 0:
                 self._llm_model_combo.setCurrentIndex(idx)
             else:
                 self._llm_model_combo.setEditText(current)
-        elif models:
-            self._llm_model_combo.setCurrentIndex(0)
-            self.config.llm_model = models[0]
-            save_config(self.config)
 
     def set_llm_busy(self, busy: bool) -> None:
         self._fetch_models_btn.setEnabled(not busy)
@@ -756,7 +766,7 @@ class ControlPanelWindow(QWidget):
         self._sync_llm_inputs_to_config()
 
     def _sync_llm_inputs_to_config(self) -> None:
-        self.config.llm_provider = str(self._protocol_combo.currentData() or "openai_compat")
+        self.config.llm_provider = str(self._protocol_combo.currentData() or "auto")
         self.config.llm_base_url = self._llm_url_edit.text().strip()
         self.config.llm_model = self._llm_model_combo.currentText().strip()
         self.config.llm_api_key = self._llm_key_edit.text().strip()

@@ -647,9 +647,11 @@ class KisekiTrayApp(QObject):
         if kind == "models" and isinstance(result, ModelListResult):
             if result.ok:
                 self.panel.populate_models(result.models)
+                extra = f"，已过滤 {result.filtered_non_chat} 个绘图/视频模型" if result.filtered_non_chat else ""
+                note = f"；{result.source_note}" if result.source_note else ""
                 self.panel.set_llm_status(
                     "ok",
-                    f"✅ 查询成功：获取到 {len(result.models)} 个模型（{result.latency_ms}ms），已在下拉框中加载。",
+                    f"✅ 查询成功：获取到 {len(result.models)} 个可用对话模型（{result.latency_ms}ms{extra}）{note}",
                 )
             else:
                 self.panel.set_llm_status("error", f"❌ 查询模型失败：{result.error}")
@@ -666,13 +668,14 @@ class KisekiTrayApp(QObject):
 
         if kind == "gen" and isinstance(result, GenerationTestResult):
             if result.ok:
+                route_tag = f" · {result.route_used}" if result.route_used else ""
                 self.panel.set_llm_status(
                     "ok",
-                    f"✅ 生成测试通过（{result.latency_ms}ms · {result.model}），结果已写入下方沙盒。",
+                    f"✅ 生成测试通过（{result.latency_ms}ms{route_tag} · {result.model}），结果已写入下方沙盒。",
                 )
                 self.panel.set_sandbox_ai_result(
                     result.output,
-                    f"[🧪 AI 生成测试通过 · {result.latency_ms}ms · {result.model}]",
+                    f"[🧪 AI 生成测试通过 · {result.latency_ms}ms{route_tag} · {result.model}]",
                 )
             else:
                 self.panel.set_llm_status(

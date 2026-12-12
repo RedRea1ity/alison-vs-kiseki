@@ -11,7 +11,7 @@ from typing import Any
 from .presets import LEVELS, SCENES
 
 ENGINE_MODES: tuple[str, ...] = ("local", "llm_with_fallback", "llm_only")
-LLM_PROTOCOLS: tuple[str, ...] = ("openai_compat", "anthropic", "gemini")
+LLM_PROTOCOLS: tuple[str, ...] = ("auto", "openai_compat", "anthropic", "gemini")
 
 
 def get_app_dir() -> Path:
@@ -51,7 +51,7 @@ class KisekiConfig:
     hotkey_cycle_level: str = DEFAULT_HOTKEY_CYCLE_LEVEL
     hotkey_undo: str = DEFAULT_HOTKEY_UNDO
     engine_mode: str = "local"  # "local" | "llm_with_fallback" | "llm_only"
-    llm_provider: str = "openai_compat"  # "openai_compat" | "anthropic" | "gemini"
+    llm_provider: str = "auto"  # "auto" | "openai_compat" | "anthropic" | "gemini"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
@@ -66,7 +66,7 @@ class KisekiConfig:
         if self.engine_mode not in ENGINE_MODES:
             self.engine_mode = "local"
         if self.llm_provider not in LLM_PROTOCOLS:
-            self.llm_provider = "openai_compat"
+            self.llm_provider = "auto"
 
         self.hotkey_transform = (
             self.hotkey_transform or DEFAULT_HOTKEY_TRANSFORM

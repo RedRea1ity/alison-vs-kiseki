@@ -152,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--provider",
         choices=list(LLM_PROTOCOLS),
         default=None,
-        help="AI 接口协议: openai_compat | anthropic | gemini",
+        help="AI 接口协议: auto | openai_compat | anthropic | gemini",
     )
     parser.add_argument(
         "--list-models",
@@ -208,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
         if not ml.ok:
             print(f"查询模型失败: {ml.error}", file=sys.stderr)
             return 1
-        print(f"共查询到 {len(ml.models)} 个模型 ({ml.latency_ms}ms):")
+        extra = f"，已过滤 {ml.filtered_non_chat} 个绘图/视频模型" if ml.filtered_non_chat else ""
+        note = f" ({ml.source_note})" if ml.source_note else ""
+        print(f"共查询到 {len(ml.models)} 个可用对话模型 ({ml.latency_ms}ms{extra}){note}:")
         for m in ml.models:
             print(f"  - {m}")
         return 0
@@ -245,7 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         if not gt.ok:
             print(f"生成测试失败 ({gt.latency_ms}ms): {gt.error}", file=sys.stderr)
             return 1
-        print(f"[生成测试通过 · {gt.latency_ms}ms · {gt.provider}/{gt.model}]")
+        route_label = gt.route_used or gt.provider
+        print(f"[生成测试通过 · {gt.latency_ms}ms · {route_label}/{gt.model}]")
         print(gt.output)
         return 0
 

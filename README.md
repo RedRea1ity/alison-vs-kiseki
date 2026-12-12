@@ -44,10 +44,11 @@
   - Android 手机端：`kiseki-lang-v*.apk`（约 233 KB，Android 7.0+，提妲像素图标，离线内置词库 + 可选 AI 接口）
   - Windows PC 端：`kiseki-lang-windows-v*.exe`（64 位单文件免安装，双击即用）
 
-> **关于 v1.2.0（轨言轨语主线重磅更新）**：  
+> **关于 v1.3.0（轨言轨语主线 · 自动路由中转站全面适配）**：  
+> - **新增「自动路由 (`auto`)」默认协议 + 潮汐宇宙 (TideVerse) / New-API / One-API 预设**：专为带自动路由的聚合中转站设计，自动识别并清洗误粘贴的网页路径（如 `/pricing`、`/docs`、`/console`），并在 OpenAI `/v1/chat/completions`、Anthropic `/v1/messages`、Gemini `:generateContent` 与 `/v1/responses` 之间智能路由。  
+> - **根治中转站“只查到不可用 Gemini 绘图模型”问题**：自动过滤图像/视频/嵌入类模型（如 `gemini-3-pro-image`、`Seedance 2.0`、`gpt-image-*`），并在中转站 `/v1beta` 仅返回绘图模型或 `/v1/models` 受限时自动回退拉取 `/v1/models` 或 `/api/pricing` 全部可用对话模型；Android 端新增模型快速搜索框。  
 > - **三种生成模式随时切换**：`纯规则离线` / `AI 优先（无效自动降级规则）` / `纯 AI（失败直接报错不降级）`。  
-> - **多家主流 AI 接口无缝兼容**：内置 OpenAI、DeepSeek、硅基流动、通义千问、智谱 GLM、Moonshot Kimi、OpenRouter、Anthropic Claude、Google Gemini 及本地 Ollama 预设，支持三大原生协议（OpenAI 兼容 / Anthropic `/messages` / Gemini `:generateContent`）与自定义中转站。  
-> - **一键诊断三件套**：支持**联网查询 API 可用模型列表**（`🔍 查询模型`）、**接口连通性与认证测试**（`🔌 连通测试`）以及**实测生成与延迟统计**（`🧪 生成测试`）。  
+> - **一键诊断三件套**：支持**联网查询 API 可用模型列表**（`🔍 查询模型`）、**接口连通性与认证测试**（`🔌 连通测试`）以及**实测生成与路由/延迟统计**（`🧪 生成测试`）。  
 > - **双主线内置检查更新**：顶部 **`🔄 检查更新`** 各自独立追踪 `alison-v*` / `kiseki-v*` 主线 Release，一键跳转下载覆盖安装——*一切都按计划进行。*
 
 ---

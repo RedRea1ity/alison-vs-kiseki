@@ -1,5 +1,6 @@
-"""Multi-provider LLM client (OpenAI-compat, Anthropic Claude, Google Gemini)
-with model discovery, connectivity testing, generation testing, and 3-mode routing.
+"""Multi-provider & Auto-Routing Relay LLM client
+(Auto-Router / TideVerse / New-API / One-API / OpenAI-compat / Anthropic Claude / Google Gemini)
+with smart URL sanitization, non-chat model filtering, model discovery, connectivity & generation testing.
 """
 
 from __future__ import annotations
@@ -19,6 +20,20 @@ from .engine import KisekiEngine, KisekiResult
 from .presets import KISEKI_SYSTEM_PROMPT, LEVELS, SCENES
 
 PROVIDER_PRESETS: list[dict[str, str]] = [
+    {
+        "id": "tideverse",
+        "name": "潮汐宇宙 (TideVerse · 自动路由)",
+        "protocol": "auto",
+        "base_url": "https://www.tideverse.cn/v1",
+        "default_model": "gemini-2.5-flash",
+    },
+    {
+        "id": "auto_relay",
+        "name": "通用自动路由中转 (New-API / One-API)",
+        "protocol": "auto",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-mini",
+    },
     {
         "id": "openai",
         "name": "OpenAI",
@@ -63,21 +78,21 @@ PROVIDER_PRESETS: list[dict[str, str]] = [
     },
     {
         "id": "openrouter",
-        "name": "OpenRouter",
-        "protocol": "openai_compat",
+        "name": "OpenRouter (自动路由)",
+        "protocol": "auto",
         "base_url": "https://openrouter.ai/api/v1",
         "default_model": "openai/gpt-4o-mini",
     },
     {
         "id": "anthropic",
-        "name": "Claude (Anthropic)",
+        "name": "Claude (Anthropic 官方)",
         "protocol": "anthropic",
         "base_url": "https://api.anthropic.com/v1",
         "default_model": "claude-3-5-haiku-latest",
     },
     {
         "id": "gemini",
-        "name": "Gemini (Google)",
+        "name": "Gemini (Google 官方)",
         "protocol": "gemini",
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
         "default_model": "gemini-2.5-flash",
@@ -93,6 +108,65 @@ PROVIDER_PRESETS: list[dict[str, str]] = [
 
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _VERSION_SUFFIX_RE = re.compile(r"/v\d+(?:beta\d*)?$", re.IGNORECASE)
+
+# Strip accidental pasted web dashboard/docs paths (e.g. https://www.tideverse.cn/pricing)
+_WEB_UI_PATHS = (
+    "/pricing",
+    "/docs",
+    "/console",
+    "/dashboard",
+    "/panel",
+    "/token",
+    "/tokens",
+    "/keys",
+    "/login",
+    "/register",
+    "/about",
+    "/playground",
+)
+
+# Identify non-text-chat models (image gen, video gen, embeddings, audio/TTS, moderation)
+_NON_CHAT_PATTERNS = (
+    "image",
+    "img-",
+    "dall-e",
+    "dalle",
+    "midjourney",
+    "mj_",
+    "flux",
+    "seedream",
+    "seedance",
+    "nano-banana",
+    "ideogram",
+    "kolors",
+    "stable-diffusion",
+    "sdxl",
+    "video",
+    "sora",
+    "veo",
+    "kling",
+    "runway",
+    "luma",
+    "pika",
+    "vidu",
+    "embedding",
+    "embed-",
+    "bge-",
+    "rerank",
+    "whisper",
+    "tts",
+    "speech",
+    "audio",
+    "transcribe",
+    "moderation",
+    "suno",
+    "udio",
+    "宽审版",
+    "480-720p",
+    "480-4k",
+    "720p",
+    "minimax h3",
+)
 
 
 class LLMClientError(RuntimeError):
@@ -114,8 +188,10 @@ class LLMClientError(RuntimeError):
 class ModelListResult:
     ok: bool
     models: list[str] = field(default_factory=list)
+    filtered_non_chat: int = 0
     latency_ms: int = 0
     endpoint: str = ""
+    source_note: str = ""
     error: str | None = None
     is_html: bool = False
     status_code: int | None = None
@@ -139,7 +215,25 @@ class GenerationTestResult:
     latency_ms: int = 0
     model: str = ""
     provider: str = ""
+    route_used: str = ""
     error: str | None = None
+
+
+def is_non_chat_model(model_id: str) -> bool:
+    """Return True if model_id is clearly an image/video/embedding/audio model."""
+    low = (model_id or "").strip().lower()
+    if not low:
+        return True
+    return any(tok in low for tok in _NON_CHAT_PATTERNS)
+
+
+def filter_chat_models(models: list[str]) -> tuple[list[str], int]:
+    """Filter out image/video/embedding models; if everything gets filtered, keep raw list."""
+    unique = sorted(set(m.strip() for m in models if m and m.strip()))
+    chat = [m for m in unique if not is_non_chat_model(m)]
+    if not chat:
+        return unique, 0
+    return chat, len(unique) - len(chat)
 
 
 def _is_local_url(base_url: str) -> bool:
@@ -150,10 +244,51 @@ def _is_local_url(base_url: str) -> bool:
     return host in ("localhost", "127.0.0.1", "::1") or host.startswith(("192.168.", "10.", "172.16."))
 
 
+def _get_origin(base_url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse(base_url)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    except Exception:
+        pass
+    return base_url.rstrip("/")
+
+
+def sanitize_base_url(base_url: str, fallback: str = "https://api.openai.com/v1") -> str:
+    """Clean trailing slashes, leaf API paths, and accidental web dashboard paths like /pricing."""
+    url = (base_url or fallback).strip()
+    if not url:
+        url = fallback
+    if not re.match(r"^https?://", url, re.IGNORECASE):
+        url = "https://" + url
+    parsed = urllib.parse.urlparse(url)
+    path = (parsed.path or "").rstrip("/")
+    # Strip leaf API suffixes
+    for suffix in ("/chat/completions", "/completions", "/responses", "/messages", "/models"):
+        if path.lower().endswith(suffix):
+            path = path[: -len(suffix)].rstrip("/")
+    # Strip accidental pasted site paths (/pricing, /docs, /console, ...)
+    for ui_path in _WEB_UI_PATHS:
+        if path.lower() == ui_path or path.lower().startswith(ui_path + "/"):
+            path = ""
+            break
+    return f"{parsed.scheme}://{parsed.netloc}{path}".rstrip("/")
+
+
+def _is_official_google(base_url: str) -> bool:
+    host = (urllib.parse.urlparse(base_url).hostname or "").lower()
+    return "generativelanguage.googleapis.com" in host
+
+
+def _is_official_anthropic(base_url: str) -> bool:
+    host = (urllib.parse.urlparse(base_url).hostname or "").lower()
+    return host == "api.anthropic.com"
+
+
 def resolve_api_key(
     configured_key: str,
     *,
-    provider: str = "openai_compat",
+    provider: str = "auto",
     base_url: str = "",
 ) -> str:
     """Resolve API key from config first, then provider-appropriate env vars."""
@@ -162,9 +297,9 @@ def resolve_api_key(
         return key
     if os.environ.get("KISEKI_API_KEY", "").strip():
         return os.environ["KISEKI_API_KEY"].strip()
-    if provider == "anthropic":
+    if provider == "anthropic" or _is_official_anthropic(base_url):
         return os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if provider == "gemini":
+    if provider == "gemini" or _is_official_google(base_url):
         return (
             os.environ.get("GEMINI_API_KEY", "").strip()
             or os.environ.get("GOOGLE_API_KEY", "").strip()
@@ -196,7 +331,7 @@ def _http_json(
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req_headers = {
         "Accept": "application/json",
-        "User-Agent": "KisekiLang-Client/1.2.1",
+        "User-Agent": "KisekiLang-Client/1.3.0",
     }
     if headers:
         req_headers.update(headers)
@@ -233,7 +368,7 @@ def _http_json(
 
     if _looks_like_html(raw, content_type):
         raise LLMClientError(
-            f"接口返回了 HTML 网页而非 JSON（常见原因：Base URL 填成官网首页或缺少 /v1、接口路径不匹配、或被 Cloudflare 拦截；请求地址: {url}）",
+            f"接口返回了 HTML 网页而非 JSON（常见原因：Base URL 填成官网首页或缺少 /v1、路径不匹配、或被 Cloudflare 拦截；请求地址: {url}）",
             is_html=True,
         )
 
@@ -249,31 +384,14 @@ def _clean_model_output(text: str) -> str:
     return _THINK_TAG_RE.sub("", text or "").strip()
 
 
-def _normalize_openai_base(base_url: str) -> str:
-    url = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
-    for suffix in ("/chat/completions", "/completions", "/models"):
-        if url.endswith(suffix):
-            url = url[: -len(suffix)].rstrip("/")
-    return url
-
-
-def _normalize_anthropic_base(base_url: str) -> str:
-    url = (base_url or "https://api.anthropic.com/v1").strip().rstrip("/")
-    for suffix in ("/messages", "/models"):
-        if url.endswith(suffix):
-            url = url[: -len(suffix)].rstrip("/")
-    return url
-
-
-def _normalize_gemini_base(base_url: str) -> str:
-    url = (base_url or "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
-    if url.endswith("/models"):
-        url = url[: -len("/models")].rstrip("/")
-    return url
-
-
 def _candidate_endpoints(base: str, leaf: str, default_version: str = "/v1") -> list[str]:
-    """Build ordered endpoint candidates, prioritizing versioned API paths when version suffix is absent."""
+    beta_match = re.search(r"/v\d+beta\d*$", base, re.IGNORECASE)
+    if default_version == "/v1" and beta_match:
+        stripped = base[: beta_match.start()]
+        return [f"{stripped}/v1{leaf}", f"{base}{leaf}"]
+    if default_version == "/v1beta" and re.search(r"/v1$", base, re.IGNORECASE):
+        stripped = base[:-3]
+        return [f"{stripped}/v1beta{leaf}", f"{base}{leaf}"]
     if _VERSION_SUFFIX_RE.search(base):
         return [f"{base}{leaf}"]
     return [f"{base}{default_version}{leaf}", f"{base}{leaf}"]
@@ -286,7 +404,7 @@ def _extract_models_from_payload(data: Any) -> list[str]:
             if isinstance(item, str) and item.strip():
                 models.append(item.strip())
             elif isinstance(item, dict):
-                mid = item.get("id") or item.get("name")
+                mid = item.get("id") or item.get("model_name") or item.get("name")
                 if mid:
                     models.append(str(mid).strip())
         return sorted(set(models))
@@ -299,10 +417,33 @@ def _extract_models_from_payload(data: Any) -> list[str]:
                     if isinstance(item, str) and item.strip():
                         models.append(item.strip())
                     elif isinstance(item, dict):
-                        mid = item.get("id") or item.get("name")
+                        # New-API /api/pricing items have supported_endpoint_types & model_name
+                        eps = item.get("supported_endpoint_types")
+                        if isinstance(eps, list) and eps:
+                            if "openai" not in eps and "anthropic" not in eps and "gemini" not in eps:
+                                continue
+                            if "openai-video" in eps or "image-generation" in eps:
+                                continue
+                        mid = item.get("id") or item.get("model_name") or item.get("name")
                         if mid:
                             models.append(str(mid).strip())
     return sorted(set(models))
+
+
+def _fetch_newapi_pricing_models(origin: str, timeout: float) -> tuple[list[str], int, str] | None:
+    """Fallback catalog lookup for New-API / One-API / TideVerse relays exposing /api/pricing."""
+    endpoint = f"{origin}/api/pricing"
+    try:
+        data, ms = _http_json(endpoint, timeout=timeout)
+    except LLMClientError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        return None
+    raw_models = _extract_models_from_payload(data)
+    chat_models, _ = filter_chat_models(raw_models)
+    if not chat_models:
+        return None
+    return chat_models, ms, endpoint
 
 
 def _build_user_prompt(
@@ -331,25 +472,42 @@ def fetch_models(
     *,
     base_url: str,
     api_key: str,
-    provider: str = "openai_compat",
+    provider: str = "auto",
     timeout: float = 12.0,
 ) -> ModelListResult:
-    """Query the remote API for its available model list with smart /v1 fallback."""
-    key = resolve_api_key(api_key, provider=provider, base_url=base_url)
-    if not key and not _is_local_url(base_url):
+    """Query remote API for usable text-chat models with auto-routing & New-API /api/pricing support."""
+    clean_base = sanitize_base_url(base_url)
+    origin = _get_origin(clean_base)
+    key = resolve_api_key(api_key, provider=provider, base_url=clean_base)
+    if not key and not _is_local_url(clean_base):
         return ModelListResult(ok=False, error="未配置 API Key（本地 Ollama 可留空）")
 
+    effective_proto = provider or "auto"
+    if effective_proto == "auto":
+        if _is_official_anthropic(clean_base):
+            effective_proto = "anthropic"
+        elif _is_official_google(clean_base):
+            effective_proto = "gemini"
+
     try:
-        if provider == "anthropic":
-            base = _normalize_anthropic_base(base_url)
+        if effective_proto == "anthropic":
             headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
-            candidates = _candidate_endpoints(base, "/models", "/v1")
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            candidates = _candidate_endpoints(clean_base, "/models", "/v1")
             last_err: LLMClientError | None = None
             for endpoint in candidates:
                 try:
                     data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
-                    models = _extract_models_from_payload(data)
-                    return ModelListResult(ok=True, models=models, latency_ms=ms, endpoint=endpoint)
+                    raw_models = _extract_models_from_payload(data)
+                    chat_models, dropped = filter_chat_models(raw_models)
+                    return ModelListResult(
+                        ok=True,
+                        models=chat_models,
+                        filtered_non_chat=dropped,
+                        latency_ms=ms,
+                        endpoint=endpoint,
+                    )
                 except LLMClientError as exc:
                     last_err = exc
                     if not exc.is_html and exc.status_code not in (404, 405):
@@ -362,16 +520,17 @@ def fetch_models(
                 status_code=last_err.status_code if last_err else None,
             )
 
-        if provider == "gemini":
-            base = _normalize_gemini_base(base_url)
+        if effective_proto == "gemini":
             headers = {"x-goog-api-key": key} if key else {}
-            candidates = _candidate_endpoints(base, "/models?pageSize=100", "/v1beta")
+            if key and not _is_official_google(clean_base):
+                headers["Authorization"] = f"Bearer {key}"
+            candidates = _candidate_endpoints(clean_base, "/models?pageSize=100", "/v1beta")
             last_err = None
             for endpoint in candidates:
                 try:
                     data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
                     raw_list = data.get("models") if isinstance(data, dict) else []
-                    models: list[str] = []
+                    raw_models: list[str] = []
                     for item in raw_list or []:
                         if not isinstance(item, dict):
                             continue
@@ -382,8 +541,32 @@ def fetch_models(
                         if name.startswith("models/"):
                             name = name[len("models/") :]
                         if name:
-                            models.append(name)
-                    return ModelListResult(ok=True, models=sorted(set(models)), latency_ms=ms, endpoint=endpoint)
+                            raw_models.append(name)
+
+                    # On third-party relays (e.g. TideVerse), /v1beta/models often only exposes
+                    # image-gen Gemini models! Detect this and automatically fall back to /v1/models.
+                    chat_only = [m for m in raw_models if not is_non_chat_model(m)]
+                    if not _is_official_google(clean_base) and not chat_only:
+                        openai_fallback = fetch_models(
+                            base_url=clean_base,
+                            api_key=api_key,
+                            provider="auto",
+                            timeout=timeout,
+                        )
+                        if openai_fallback.ok and openai_fallback.models:
+                            openai_fallback.source_note = (
+                                "检测到该中转站 /v1beta 仅返回绘图类 Gemini 模型，已自动改用中转站自动路由拉取全部可用对话模型"
+                            )
+                            return openai_fallback
+
+                    chat_models, dropped = filter_chat_models(raw_models)
+                    return ModelListResult(
+                        ok=True,
+                        models=chat_models,
+                        filtered_non_chat=dropped,
+                        latency_ms=ms,
+                        endpoint=endpoint,
+                    )
                 except LLMClientError as exc:
                     last_err = exc
                     if not exc.is_html and exc.status_code not in (404, 405):
@@ -396,19 +579,34 @@ def fetch_models(
                 status_code=last_err.status_code if last_err else None,
             )
 
-        # OpenAI-compatible (tries /v1/models first if user omitted version suffix!)
-        base = _normalize_openai_base(base_url)
+        # OpenAI-compatible OR Auto-Routing Relay (TideVerse / New-API / One-API / OpenRouter)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        candidates = _candidate_endpoints(base, "/models", "/v1")
-
+        candidates = _candidate_endpoints(clean_base, "/models", "/v1")
         last_err = None
         for endpoint in candidates:
             try:
                 data, ms = _http_json(endpoint, headers=headers, timeout=timeout)
-                models = _extract_models_from_payload(data)
+                raw_models = _extract_models_from_payload(data)
+                chat_only = [m for m in raw_models if not is_non_chat_model(m)]
+                # If an auto-routing relay's /v1/models returned empty or only non-chat models,
+                # check New-API/TideVerse public /api/pricing catalog!
+                if effective_proto == "auto" and not chat_only:
+                    pricing = _fetch_newapi_pricing_models(origin, timeout)
+                    if pricing is not None:
+                        p_models, p_ms, p_ep = pricing
+                        return ModelListResult(
+                            ok=True,
+                            models=p_models,
+                            filtered_non_chat=len(raw_models),
+                            latency_ms=p_ms,
+                            endpoint=p_ep,
+                            source_note="已通过中转站 /api/pricing 自动路由目录获取可用对话模型",
+                        )
+                chat_models, dropped = filter_chat_models(raw_models)
                 return ModelListResult(
                     ok=True,
-                    models=models,
+                    models=chat_models,
+                    filtered_non_chat=dropped,
                     latency_ms=ms,
                     endpoint=endpoint,
                 )
@@ -416,6 +614,20 @@ def fetch_models(
                 last_err = exc
                 if not exc.is_html and exc.status_code not in (404, 405):
                     break
+
+        # Final auto-route fallback: New-API /api/pricing catalog (only if not 401 invalid token)
+        if effective_proto == "auto" and (last_err is None or last_err.status_code != 401):
+            pricing = _fetch_newapi_pricing_models(origin, timeout)
+            if pricing is not None:
+                p_models, p_ms, p_ep = pricing
+                return ModelListResult(
+                    ok=True,
+                    models=p_models,
+                    latency_ms=p_ms,
+                    endpoint=p_ep,
+                    source_note="已通过中转站 /api/pricing 目录获取可用对话模型",
+                )
+
         return ModelListResult(
             ok=False,
             endpoint=candidates[0],
@@ -427,110 +639,15 @@ def fetch_models(
         return ModelListResult(ok=False, error=str(exc), is_html=exc.is_html, status_code=exc.status_code)
 
 
-def transform_with_llm(
-    text: str,
-    *,
-    base_url: str,
-    api_key: str,
+def _call_openai_chat(
+    clean_base: str,
+    key: str,
     model: str,
-    provider: str = "openai_compat",
-    level: str = "standard",
-    scene: str = "auto",
-    allow_japanese: bool = True,
-    enable_roll_call: bool = True,
-    preserve_chat_tokens: bool = True,
-    timeout: float = 20.0,
+    user_prompt: str,
+    timeout: float,
 ) -> str:
-    """Call OpenAI-compat, Anthropic Claude, or Google Gemini API using stdlib urllib."""
-    resolved_key = resolve_api_key(api_key, provider=provider, base_url=base_url)
-    if not resolved_key and not _is_local_url(base_url):
-        raise LLMClientError("未配置 API Key（请填写 API Key 或设置环境变量）")
-
-    clean_model = (model or "").strip()
-    if not clean_model:
-        raise LLMClientError("未指定模型名称（可先点击“查询模型”自动获取）")
-
-    user_prompt = _build_user_prompt(
-        text,
-        level=level,
-        scene=scene,
-        enable_roll_call=enable_roll_call,
-        allow_japanese=allow_japanese,
-        preserve_chat_tokens=preserve_chat_tokens,
-    )
-
-    if provider == "anthropic":
-        base = _normalize_anthropic_base(base_url)
-        payload = {
-            "model": clean_model,
-            "max_tokens": 512,
-            "system": KISEKI_SYSTEM_PROMPT,
-            "messages": [{"role": "user", "content": user_prompt}],
-            "temperature": 0.85,
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "x-api-key": resolved_key,
-            "anthropic-version": "2023-06-01",
-        }
-        parsed = None
-        last_err: LLMClientError | None = None
-        for endpoint in _candidate_endpoints(base, "/messages", "/v1"):
-            try:
-                parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
-                break
-            except LLMClientError as exc:
-                last_err = exc
-                if not exc.is_html and exc.status_code not in (404, 405):
-                    raise
-        if not isinstance(parsed, dict):
-            raise last_err or LLMClientError("Claude 响应异常")
-        blocks = parsed.get("content") or []
-        parts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
-        cleaned = _clean_model_output("\n".join(parts))
-        if not cleaned:
-            raise LLMClientError("Claude 返回了空内容")
-        return cleaned
-
-    if provider == "gemini":
-        model_id = clean_model[len("models/") :] if clean_model.startswith("models/") else clean_model
-        base = _normalize_gemini_base(base_url)
-        leaf = f"/models/{urllib.parse.quote(model_id, safe='')}:generateContent"
-        payload = {
-            "systemInstruction": {"parts": [{"text": KISEKI_SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": 0.85},
-        }
-        headers = {"Content-Type": "application/json"}
-        if resolved_key:
-            headers["x-goog-api-key"] = resolved_key
-        parsed = None
-        last_err = None
-        for endpoint in _candidate_endpoints(base, leaf, "/v1beta"):
-            try:
-                parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
-                break
-            except LLMClientError as exc:
-                last_err = exc
-                if not exc.is_html and exc.status_code not in (404, 405):
-                    raise
-        if not isinstance(parsed, dict):
-            raise last_err or LLMClientError("Gemini 响应异常")
-        try:
-            cands = parsed["candidates"]
-            parts = cands[0]["content"]["parts"]
-            text_out = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
-        except (KeyError, IndexError, TypeError) as exc:
-            raise LLMClientError(f"Gemini 响应格式异常: {exc}") from exc
-        cleaned = _clean_model_output(text_out)
-        if not cleaned:
-            raise LLMClientError("Gemini 返回了空内容")
-        return cleaned
-
-    # OpenAI-compatible protocol
-    base = _normalize_openai_base(base_url)
     payload = {
-        "model": clean_model,
+        "model": model,
         "messages": [
             {"role": "system", "content": KISEKI_SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
@@ -538,12 +655,12 @@ def transform_with_llm(
         "temperature": 0.85,
     }
     headers = {"Content-Type": "application/json"}
-    if resolved_key:
-        headers["Authorization"] = f"Bearer {resolved_key}"
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
 
     parsed = None
-    last_err = None
-    for endpoint in _candidate_endpoints(base, "/chat/completions", "/v1"):
+    last_err: LLMClientError | None = None
+    for endpoint in _candidate_endpoints(clean_base, "/chat/completions", "/v1"):
         try:
             parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
             break
@@ -552,17 +669,13 @@ def transform_with_llm(
             if not exc.is_html and exc.status_code not in (404, 405):
                 raise
     if not isinstance(parsed, dict):
-        raise last_err or LLMClientError("模型响应异常")
+        raise last_err or LLMClientError("OpenAI 兼容接口响应异常")
 
     try:
         msg = parsed["choices"][0]["message"]
         content = msg.get("content")
         if isinstance(content, list):
-            text_out = "\n".join(
-                str(part.get("text") or "")
-                for part in content
-                if isinstance(part, dict)
-            )
+            text_out = "\n".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
         else:
             text_out = str(content or "")
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -574,30 +687,280 @@ def transform_with_llm(
     return cleaned
 
 
+def _call_openai_responses(
+    clean_base: str,
+    key: str,
+    model: str,
+    user_prompt: str,
+    timeout: float,
+) -> str:
+    """Support newer OpenAI /v1/responses-only models (e.g. Codex / GPT-5+ on relays)."""
+    payload = {
+        "model": model,
+        "instructions": KISEKI_SYSTEM_PROMPT,
+        "input": user_prompt,
+    }
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    parsed = None
+    last_err: LLMClientError | None = None
+    for endpoint in _candidate_endpoints(clean_base, "/responses", "/v1"):
+        try:
+            parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+            break
+        except LLMClientError as exc:
+            last_err = exc
+            if not exc.is_html and exc.status_code not in (404, 405):
+                raise
+    if not isinstance(parsed, dict):
+        raise last_err or LLMClientError("Responses API 响应异常")
+
+    text_out = str(parsed.get("output_text") or "")
+    if not text_out and isinstance(parsed.get("output"), list):
+        chunks: list[str] = []
+        for item in parsed["output"]:
+            if not isinstance(item, dict):
+                continue
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("text"):
+                    chunks.append(str(part["text"]))
+        text_out = "\n".join(chunks)
+
+    cleaned = _clean_model_output(text_out)
+    if not cleaned:
+        raise LLMClientError("Responses API 返回了空内容")
+    return cleaned
+
+
+def _call_anthropic(
+    clean_base: str,
+    key: str,
+    model: str,
+    user_prompt: str,
+    timeout: float,
+) -> str:
+    payload = {
+        "model": model,
+        "max_tokens": 512,
+        "system": KISEKI_SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": user_prompt}],
+        "temperature": 0.85,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "x-api-key": key,
+        "anthropic-version": "2023-06-01",
+    }
+    if key and not _is_official_anthropic(clean_base):
+        headers["Authorization"] = f"Bearer {key}"
+
+    parsed = None
+    last_err: LLMClientError | None = None
+    for endpoint in _candidate_endpoints(clean_base, "/messages", "/v1"):
+        try:
+            parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+            break
+        except LLMClientError as exc:
+            last_err = exc
+            if not exc.is_html and exc.status_code not in (404, 405):
+                raise
+    if not isinstance(parsed, dict):
+        raise last_err or LLMClientError("Claude 响应异常")
+    blocks = parsed.get("content") or []
+    parts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+    cleaned = _clean_model_output("\n".join(parts))
+    if not cleaned:
+        raise LLMClientError("Claude 返回了空内容")
+    return cleaned
+
+
+def _call_gemini(
+    clean_base: str,
+    key: str,
+    model: str,
+    user_prompt: str,
+    timeout: float,
+) -> str:
+    model_id = model[len("models/") :] if model.startswith("models/") else model
+    leaf = f"/models/{urllib.parse.quote(model_id, safe='')}:generateContent"
+    payload = {
+        "systemInstruction": {"parts": [{"text": KISEKI_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": {"temperature": 0.85},
+    }
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["x-goog-api-key"] = key
+        if not _is_official_google(clean_base):
+            headers["Authorization"] = f"Bearer {key}"
+
+    parsed = None
+    last_err: LLMClientError | None = None
+    for endpoint in _candidate_endpoints(clean_base, leaf, "/v1beta"):
+        try:
+            parsed, _ = _http_json(endpoint, method="POST", headers=headers, payload=payload, timeout=timeout)
+            break
+        except LLMClientError as exc:
+            last_err = exc
+            if not exc.is_html and exc.status_code not in (404, 405):
+                raise
+    if not isinstance(parsed, dict):
+        raise last_err or LLMClientError("Gemini 响应异常")
+    try:
+        cands = parsed["candidates"]
+        parts = cands[0]["content"]["parts"]
+        text_out = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMClientError(f"Gemini 响应格式异常: {exc}") from exc
+    cleaned = _clean_model_output(text_out)
+    if not cleaned:
+        raise LLMClientError("Gemini 返回了空内容")
+    return cleaned
+
+
+def _transform_with_route(
+    text: str,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    provider: str = "auto",
+    level: str = "standard",
+    scene: str = "auto",
+    allow_japanese: bool = True,
+    enable_roll_call: bool = True,
+    preserve_chat_tokens: bool = True,
+    timeout: float = 20.0,
+) -> tuple[str, str]:
+    clean_base = sanitize_base_url(base_url)
+    resolved_key = resolve_api_key(api_key, provider=provider, base_url=clean_base)
+    if not resolved_key and not _is_local_url(clean_base):
+        raise LLMClientError("未配置 API Key（请填写 API Key 或设置环境变量）")
+
+    clean_model = (model or "").strip()
+    if not clean_model:
+        raise LLMClientError("未指定模型名称（可先点击“查询模型”自动获取）")
+
+    if is_non_chat_model(clean_model):
+        raise LLMClientError(
+            f"当前所选模型「{clean_model}」属于绘图/视频/嵌入模型，无法用于文本改写，请换选对话模型（如 gemini-2.5-flash / deepseek / claude / gpt）。"
+        )
+
+    user_prompt = _build_user_prompt(
+        text,
+        level=level,
+        scene=scene,
+        enable_roll_call=enable_roll_call,
+        allow_japanese=allow_japanese,
+        preserve_chat_tokens=preserve_chat_tokens,
+    )
+
+    proto = provider or "auto"
+    if proto == "anthropic":
+        return _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout), "anthropic"
+    if proto == "gemini":
+        try:
+            return _call_gemini(clean_base, resolved_key, clean_model, user_prompt, timeout), "gemini"
+        except LLMClientError as exc:
+            # On third-party relays (like TideVerse), Gemini text models often route via OpenAI /v1/chat/completions
+            if not _is_official_google(clean_base) and exc.status_code not in (401, 403):
+                return _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_compat(fallback)"
+            raise
+    if proto == "openai_compat":
+        try:
+            return _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_compat"
+        except LLMClientError as exc:
+            if "responses" in str(exc).lower() or exc.status_code in (404, 405):
+                try:
+                    return _call_openai_responses(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_responses"
+                except LLMClientError:
+                    pass
+            raise
+
+    # Auto-Routing Mode ("auto"): handles TideVerse, New-API, One-API, OpenRouter, & official hosts
+    if _is_official_anthropic(clean_base):
+        return _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout), "auto->anthropic"
+    if _is_official_google(clean_base):
+        return _call_gemini(clean_base, resolved_key, clean_model, user_prompt, timeout), "auto->gemini"
+
+    low_model = clean_model.lower()
+    routes: list[tuple[str, Any]] = [("auto->openai", _call_openai_chat)]
+    if "claude" in low_model:
+        routes.append(("auto->anthropic", _call_anthropic))
+    elif "gemini" in low_model:
+        routes.append(("auto->gemini", _call_gemini))
+    routes.append(("auto->responses", _call_openai_responses))
+
+    last_err: LLMClientError | None = None
+    for route_name, fn in routes:
+        try:
+            return fn(clean_base, resolved_key, clean_model, user_prompt, timeout), route_name
+        except LLMClientError as exc:
+            last_err = exc
+            # Don't spam retries on clear invalid API key (401)
+            if exc.status_code == 401:
+                raise
+    raise last_err or LLMClientError("自动路由所有协议均调用失败")
+
+
+def transform_with_llm(
+    text: str,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    provider: str = "auto",
+    level: str = "standard",
+    scene: str = "auto",
+    allow_japanese: bool = True,
+    enable_roll_call: bool = True,
+    preserve_chat_tokens: bool = True,
+    timeout: float = 20.0,
+) -> str:
+    """Call Auto-Router, OpenAI-compat, Anthropic Claude, or Google Gemini API."""
+    out, _route = _transform_with_route(
+        text,
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        provider=provider,
+        level=level,
+        scene=scene,
+        allow_japanese=allow_japanese,
+        enable_roll_call=enable_roll_call,
+        preserve_chat_tokens=preserve_chat_tokens,
+        timeout=timeout,
+    )
+    return out
+
+
 def test_connection(
     *,
     base_url: str,
     api_key: str,
     model: str,
-    provider: str = "openai_compat",
+    provider: str = "auto",
     timeout: float = 12.0,
 ) -> ConnectionTestResult:
     """Verify API connectivity & auth; falls back to completion probe if /models is unavailable/HTML."""
     ml = fetch_models(base_url=base_url, api_key=api_key, provider=provider, timeout=timeout)
     if ml.ok:
+        extra = f"（已过滤 {ml.filtered_non_chat} 个绘图/视频模型）" if ml.filtered_non_chat else ""
+        note = f"；{ml.source_note}" if ml.source_note else ""
         return ConnectionTestResult(
             ok=True,
             latency_ms=ml.latency_ms,
             model_count=len(ml.models),
             models=ml.models,
-            message=f"接口连通正常（{ml.latency_ms}ms · 发现 {len(ml.models)} 个模型）",
+            message=f"接口连通正常（{ml.latency_ms}ms · {len(ml.models)} 个可用对话模型{extra}{note}）",
         )
 
-    # Some relays don't expose /models or serve SPA HTML on /models; verify via lightweight completion
     if ml.is_html or ml.status_code in (404, 405, 501):
         start = time.perf_counter()
         try:
-            _ = transform_with_llm(
+            _, route = _transform_with_route(
                 "你好",
                 base_url=base_url,
                 api_key=api_key,
@@ -613,7 +976,7 @@ def test_connection(
                 latency_ms=ms,
                 model_count=0,
                 models=[],
-                message=f"接口连通正常（/models 未开放，已通过对话探测成功 · {ms}ms）",
+                message=f"接口连通正常（/models 未开放，已通过 {route} 对话探测成功 · {ms}ms）",
             )
         except LLMClientError as exc:
             return ConnectionTestResult(ok=False, error=str(exc))
@@ -627,7 +990,7 @@ def test_generation(
     base_url: str,
     api_key: str,
     model: str,
-    provider: str = "openai_compat",
+    provider: str = "auto",
     level: str = "standard",
     scene: str = "auto",
     allow_japanese: bool = True,
@@ -639,7 +1002,7 @@ def test_generation(
     sample = (sample_text or "").strip() or "让产品部和工程部下周把方案定下来。"
     start = time.perf_counter()
     try:
-        out = transform_with_llm(
+        out, route = _transform_with_route(
             sample,
             base_url=base_url,
             api_key=api_key,
@@ -660,6 +1023,7 @@ def test_generation(
             latency_ms=ms,
             model=model,
             provider=provider,
+            route_used=route,
         )
     except LLMClientError as exc:
         ms = int((time.perf_counter() - start) * 1000)

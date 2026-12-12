@@ -10,7 +10,7 @@
   "hotkey_cycle_level": "Alt+Shift+L",
   "hotkey_undo": "Alt+Shift+R",
   "engine_mode": "local",
-  "llm_provider": "openai_compat",
+  "llm_provider": "auto",
   "llm_base_url": "https://api.openai.com/v1",
   "llm_api_key": "",
   "llm_model": "gpt-4o-mini",

@@ -225,7 +225,7 @@ details[open] summary::after { content: "收起 ▴"; }
   <div class="header">
     <div class="title-wrap">
       <div class="title">KISEKI-LANG // 导力轨化终端</div>
-      <div class="subtitle">轨言轨语主线 · v1.2.1</div>
+      <div class="subtitle">轨言轨语主线 · v1.3.0</div>
     </div>
     <div class="header-right">
       <div id="modeBadge" class="badge">纯规则离线</div>
@@ -280,21 +280,24 @@ details[open] summary::after { content: "收起 ▴"; }
             <div class="field-lbl"><span>厂商快捷预设</span></div>
             <select id="providerPreset" onchange="applyProviderPreset()">
               <option value="">自定义 / 中转站</option>
+              <option value="tideverse">潮汐宇宙 (TideVerse · 自动路由)</option>
+              <option value="auto_relay">通用自动路由中转 (New-API/One-API)</option>
               <option value="openai">OpenAI</option>
               <option value="deepseek">DeepSeek</option>
               <option value="siliconflow">硅基流动</option>
               <option value="qwen">通义千问</option>
               <option value="zhipu">智谱 GLM</option>
               <option value="kimi">Moonshot Kimi</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="anthropic">Claude (Anthropic)</option>
-              <option value="gemini">Gemini (Google)</option>
+              <option value="openrouter">OpenRouter (自动路由)</option>
+              <option value="anthropic">Claude (Anthropic 官方)</option>
+              <option value="gemini">Gemini (Google 官方)</option>
               <option value="ollama">Ollama 本地</option>
             </select>
           </div>
           <div>
             <div class="field-lbl"><span>接口协议</span></div>
             <select id="llmProvider" onchange="syncLlmInputs()">
+              <option value="auto">自动路由 (推荐 · 中转站)</option>
               <option value="openai_compat">OpenAI 兼容</option>
               <option value="anthropic">Anthropic Claude</option>
               <option value="gemini">Google Gemini</option>
@@ -317,6 +320,7 @@ details[open] summary::after { content: "收起 ▴"; }
 
         <div id="fetchedWrap" class="fetched-models-wrap">
           <div class="field-lbl"><span id="fetchedCountLbl">已拉取可用模型（点击选择）</span></div>
+          <input id="modelFilterInput" type="text" placeholder="快速筛选模型（如 claude / gemini / deepseek / gpt）" oninput="filterFetchedModels()" style="margin-bottom:6px;" />
           <select id="fetchedModelsSelect" onchange="pickFetchedModel()"></select>
         </div>
 
@@ -334,7 +338,7 @@ details[open] summary::after { content: "收起 ▴"; }
           <button class="btn btn-primary" onclick="saveLlm()">💾 保存配置</button>
         </div>
 
-        <div id="aiStatus" class="ai-status">提示：选好厂商预设并填入 Key 后，可先点「查询模型」拉取可用列表，再测试连通与生成效果。</div>
+        <div id="aiStatus" class="ai-status">提示：潮汐宇宙 / New-API / OpenRouter 等自动路由中转站推荐协议选「自动路由」，直接填官网或 /v1 即可，自动过滤绘图/视频模型。</div>
       </div>
     </details>
   </div>
@@ -386,21 +390,31 @@ const PRESETS = [
   ["对线", "兄弟你昨晚在群里发的那段话差点把我CPU干烧了 [捂脸]"]
 ];
 const PROVIDER_MAP = {
+  tideverse:   { protocol: "auto",          url: "https://www.tideverse.cn/v1", model: "gemini-2.5-flash", name: "潮汐宇宙 (TideVerse · 自动路由)" },
+  auto_relay:  { protocol: "auto",          url: "https://api.openai.com/v1", model: "gpt-4o-mini", name: "通用自动路由中转" },
   openai:      { protocol: "openai_compat", url: "https://api.openai.com/v1", model: "gpt-4o-mini", name: "OpenAI" },
   deepseek:    { protocol: "openai_compat", url: "https://api.deepseek.com/v1", model: "deepseek-chat", name: "DeepSeek" },
   siliconflow: { protocol: "openai_compat", url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-7B-Instruct", name: "硅基流动" },
   qwen:        { protocol: "openai_compat", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", name: "通义千问" },
   zhipu:       { protocol: "openai_compat", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", name: "智谱 GLM" },
   kimi:        { protocol: "openai_compat", url: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", name: "Moonshot Kimi" },
-  openrouter:  { protocol: "openai_compat", url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", name: "OpenRouter" },
-  anthropic:   { protocol: "anthropic",     url: "https://api.anthropic.com/v1", model: "claude-3-5-haiku-latest", name: "Claude" },
-  gemini:      { protocol: "gemini",        url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", name: "Gemini" },
+  openrouter:  { protocol: "auto",          url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", name: "OpenRouter (自动路由)" },
+  anthropic:   { protocol: "anthropic",     url: "https://api.anthropic.com/v1", model: "claude-3-5-haiku-latest", name: "Claude 官方" },
+  gemini:      { protocol: "gemini",        url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", name: "Gemini 官方" },
   ollama:      { protocol: "openai_compat", url: "http://localhost:11434/v1", model: "qwen2.5:7b", name: "Ollama 本地" }
 };
 
 let cfg = {};
 let seed = 1205;
 let activePresetIdx = 1;
+let allFetchedModels = [];
+
+function isNonChatModelJs(m) {
+  const low = (m || "").trim().toLowerCase();
+  if (!low) return true;
+  const bad = ["image","img-","dall-e","dalle","midjourney","flux","seedream","seedance","nano-banana","video","sora","veo","kling","embedding","rerank","whisper","tts","audio","宽审版","720p"];
+  return bad.some(tok => low.includes(tok));
+}
 
 function initStaticChips() {
   const scEl = document.getElementById("sceneChips");
@@ -454,7 +468,7 @@ function renderCfg() {
   document.getElementById("chkRoll").checked = !!cfg.enableRollCall;
   document.getElementById("chkJp").checked = !!cfg.allowJapanese;
   document.getElementById("chkPreserve").checked = !!cfg.preserveChatTokens;
-  document.getElementById("llmProvider").value = cfg.llmProvider || "openai_compat";
+  document.getElementById("llmProvider").value = cfg.llmProvider || "auto";
   document.getElementById("llmUrl").value = cfg.llmBaseUrl || "https://api.openai.com/v1";
   document.getElementById("llmModel").value = cfg.llmModel || "gpt-4o-mini";
   document.getElementById("llmKey").value = cfg.llmApiKey || "";
@@ -525,26 +539,50 @@ function setAiStatus(kind, msg) {
   el.textContent = msg;
 }
 
-function populateFetchedModels(models) {
-  if (!models || !models.length) return;
-  const wrap = document.getElementById("fetchedWrap");
+function renderFetchedOptions(list) {
   const sel = document.getElementById("fetchedModelsSelect");
-  const lbl = document.getElementById("fetchedCountLbl");
-  sel.innerHTML = "";
   const cur = document.getElementById("llmModel").value.trim();
-  let matchedCur = false;
-  models.forEach(m => {
+  sel.innerHTML = "";
+  if (!list.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "（无匹配模型）";
+    sel.appendChild(opt);
+    return;
+  }
+  list.forEach(m => {
     const opt = document.createElement("option");
     opt.value = m;
     opt.textContent = m;
-    if (m === cur) { opt.selected = true; matchedCur = true; }
+    if (m === cur) opt.selected = true;
     sel.appendChild(opt);
   });
-  if (!matchedCur && !cur) {
-    document.getElementById("llmModel").value = models[0];
+}
+
+function filterFetchedModels() {
+  const q = (document.getElementById("modelFilterInput").value || "").trim().toLowerCase();
+  const filtered = q ? allFetchedModels.filter(m => m.toLowerCase().includes(q)) : allFetchedModels;
+  renderFetchedOptions(filtered);
+  const lbl = document.getElementById("fetchedCountLbl");
+  lbl.textContent = q
+    ? ("匹配到 " + filtered.length + " / " + allFetchedModels.length + " 个对话模型（点选即填入）")
+    : ("已拉取可用对话模型（共 " + allFetchedModels.length + " 个，点选即填入）");
+}
+
+function populateFetchedModels(models) {
+  if (!models || !models.length) return;
+  allFetchedModels = models.slice();
+  const wrap = document.getElementById("fetchedWrap");
+  const filterInp = document.getElementById("modelFilterInput");
+  if (filterInp) filterInp.value = "";
+  const cur = document.getElementById("llmModel").value.trim();
+  if (!cur || isNonChatModelJs(cur)) {
+    const preferred = ["gemini-2.5-flash", "gpt-4o-mini", "deepseek-chat"].find(p => models.includes(p)) || models[0];
+    document.getElementById("llmModel").value = preferred;
     syncLlmInputs();
   }
-  lbl.textContent = "已拉取可用模型（共 " + models.length + " 个，点选即填入）";
+  renderFetchedOptions(allFetchedModels);
+  document.getElementById("fetchedCountLbl").textContent = "已拉取可用对话模型（共 " + models.length + " 个，点选即填入）";
   wrap.classList.add("show");
 }
 
@@ -584,7 +622,9 @@ window.onModelsResult = function(jsonStr) {
   const res = JSON.parse(jsonStr);
   if (res.ok) {
     populateFetchedModels(res.models || []);
-    setAiStatus("ok", "✅ 查询成功：" + (res.count || 0) + " 个可用模型（" + res.latencyMs + "ms）");
+    const extra = res.filteredNonChat > 0 ? ("，已过滤 " + res.filteredNonChat + " 个绘图/视频模型") : "";
+    const note = res.sourceNote ? ("；" + res.sourceNote) : "";
+    setAiStatus("ok", "✅ 查询成功：" + (res.count || 0) + " 个可用对话模型（" + res.latencyMs + "ms" + extra + "）" + note);
   } else {
     setAiStatus("error", "❌ 查询模型失败：" + (res.error || "未知错误"));
   }
@@ -605,10 +645,11 @@ window.onGenTestResult = function(jsonStr) {
   setAiBusy(false);
   const res = JSON.parse(jsonStr);
   if (res.ok) {
-    setAiStatus("ok", "✅ 生成测试通过（" + res.latencyMs + "ms · " + res.model + "），结果已显示在下方沙盒。");
+    const routeTag = res.routeUsed ? (" · " + res.routeUsed) : "";
+    setAiStatus("ok", "✅ 生成测试通过（" + res.latencyMs + "ms" + routeTag + " · " + res.model + "），结果已显示在下方沙盒。");
     document.getElementById("sbOutput").value = res.output || "";
     const el = document.getElementById("sbMeta");
-    el.innerHTML = '<span class="tag tag-scene">🧪 AI 生成实测 · ' + res.latencyMs + 'ms</span><span class="tag">' + (res.model || "") + '</span>';
+    el.innerHTML = '<span class="tag tag-scene">🧪 AI 生成实测 · ' + res.latencyMs + 'ms' + routeTag + '</span><span class="tag">' + (res.model || "") + '</span>';
   } else {
     setAiStatus("error", "❌ 生成测试失败（" + (res.latencyMs || 0) + "ms）：" + (res.error || "未知错误"));
   }
