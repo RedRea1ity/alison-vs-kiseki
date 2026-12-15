@@ -14,6 +14,7 @@ from kiseki_core import (
     SCENES,
     KisekiEngine,
     fetch_models,
+    find_working_model,
     load_config,
     test_connection,
     test_generation,
@@ -165,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="测试当前配置 AI 接口的连通性与认证",
     )
     parser.add_argument(
+        "--probe-model",
+        action="store_true",
+        help="自动探测并锁定当前 Key 下真正可用的对话模型",
+    )
+    parser.add_argument(
         "--test-gen",
         action="store_true",
         help="运行一次 AI 轨言轨语实测生成并报告耗时",
@@ -227,6 +233,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"连通性测试失败: {ct.error}", file=sys.stderr)
             return 1
         print(ct.message)
+        return 0
+
+    if args.probe_model:
+        pr = find_working_model(
+            base_url=cfg.llm_base_url,
+            api_key=cfg.llm_api_key,
+            provider=cfg.llm_provider,
+            timeout=min(10.0, float(cfg.llm_timeout or 10.0)),
+        )
+        if not pr.ok:
+            print(f"自动探测失败: {pr.error}", file=sys.stderr)
+            return 1
+        print(pr.message)
         return 0
 
     if args.test_gen:

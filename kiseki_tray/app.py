@@ -17,6 +17,7 @@ from kiseki_core import (
     LEVELS,
     SCENE_ORDER,
     SCENES,
+    AutoProbeResult,
     ConnectionTestResult,
     GenerationTestResult,
     KisekiConfig,
@@ -26,6 +27,7 @@ from kiseki_core import (
     UpdateInfo,
     check_for_updates,
     fetch_models,
+    find_working_model,
     is_already_kiseki,
     load_config,
     save_config,
@@ -95,6 +97,13 @@ class _LlmDiagWorker(QThread):
                 api_key=self._config.llm_api_key,
                 provider=self._config.llm_provider,
                 timeout=self._config.llm_timeout,
+            )
+        elif self._kind == "probe":
+            res = find_working_model(
+                base_url=self._config.llm_base_url,
+                api_key=self._config.llm_api_key,
+                provider=self._config.llm_provider,
+                timeout=min(10.0, float(self._config.llm_timeout or 10.0)),
             )
         elif self._kind == "conn":
             res = test_connection(
@@ -180,6 +189,7 @@ class KisekiTrayApp(QObject):
         self.panel.undo_clipboard_requested.connect(self.undo_clipboard)
         self.panel.llm_sandbox_requested.connect(self._on_llm_sandbox_requested)
         self.panel.llm_fetch_models_requested.connect(self._on_llm_fetch_models)
+        self.panel.llm_probe_working_requested.connect(self._on_llm_probe_working)
         self.panel.llm_test_connection_requested.connect(self._on_llm_test_conn)
         self.panel.llm_test_generation_requested.connect(self._on_llm_test_gen)
         self.panel.check_update_requested.connect(self._on_check_update_requested)
@@ -635,6 +645,10 @@ class KisekiTrayApp(QObject):
         self._start_diag_worker("models")
 
     @Slot()
+    def _on_llm_probe_working(self) -> None:
+        self._start_diag_worker("probe")
+
+    @Slot()
     def _on_llm_test_conn(self) -> None:
         self._start_diag_worker("conn")
 
@@ -655,6 +669,18 @@ class KisekiTrayApp(QObject):
                 )
             else:
                 self.panel.set_llm_status("error", f"❌ 查询模型失败：{result.error}")
+            return
+
+        if kind == "probe" and isinstance(result, AutoProbeResult):
+            if result.ok:
+                if result.models:
+                    self.panel.populate_models(result.models)
+                self.config.llm_model = result.model
+                save_config(self.config)
+                self.panel.sync_from_config()
+                self.panel.set_llm_status("ok", f"✅ {result.message}")
+            else:
+                self.panel.set_llm_status("error", f"❌ 自动探测失败：{result.error}")
             return
 
         if kind == "conn" and isinstance(result, ConnectionTestResult):

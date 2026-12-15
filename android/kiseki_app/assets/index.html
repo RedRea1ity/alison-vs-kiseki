@@ -225,7 +225,7 @@ details[open] summary::after { content: "收起 ▴"; }
   <div class="header">
     <div class="title-wrap">
       <div class="title">KISEKI-LANG // 导力轨化终端</div>
-      <div class="subtitle">轨言轨语主线 · v1.3.0</div>
+      <div class="subtitle">轨言轨语主线 · v1.3.1</div>
     </div>
     <div class="header-right">
       <div id="modeBadge" class="badge">纯规则离线</div>
@@ -332,13 +332,14 @@ details[open] summary::after { content: "收起 ▴"; }
           </div>
         </div>
 
-        <div class="btn-grid-3" style="margin-top:2px;">
+        <div class="two-col" style="margin-top:2px;">
           <button id="btnTestConn" class="btn" onclick="testConn()">🔌 连通测试</button>
+          <button id="btnProbeModel" class="btn btn-accent" onclick="probeWorkingModel()">🎯 自动挑可用模型</button>
           <button id="btnTestGen" class="btn btn-accent" onclick="testGen()">🧪 生成测试</button>
           <button class="btn btn-primary" onclick="saveLlm()">💾 保存配置</button>
         </div>
 
-        <div id="aiStatus" class="ai-status">提示：潮汐宇宙 / New-API / OpenRouter 等自动路由中转站推荐协议选「自动路由」，直接填官网或 /v1 即可，自动过滤绘图/视频模型。</div>
+        <div id="aiStatus" class="ai-status">提示：潮汐宇宙 / New-API / OpenRouter 等自动路由中转站推荐协议选「自动路由」；若遇到单模型超价/下线，点「🎯 自动挑可用模型」即可自动锁定可用模型。</div>
       </div>
     </details>
   </div>
@@ -529,6 +530,7 @@ function toggleKeyVis() {
 
 function setAiBusy(busy) {
   document.getElementById("btnFetchModels").disabled = busy;
+  document.getElementById("btnProbeModel").disabled = busy;
   document.getElementById("btnTestConn").disabled = busy;
   document.getElementById("btnTestGen").disabled = busy;
 }
@@ -576,8 +578,15 @@ function populateFetchedModels(models) {
   const filterInp = document.getElementById("modelFilterInput");
   if (filterInp) filterInp.value = "";
   const cur = document.getElementById("llmModel").value.trim();
-  if (!cur || isNonChatModelJs(cur)) {
-    const preferred = ["gemini-2.5-flash", "gpt-4o-mini", "deepseek-chat"].find(p => models.includes(p)) || models[0];
+  if (!cur || isNonChatModelJs(cur) || !models.includes(cur)) {
+    const preferred = [
+      "gemini-2.5-flash",
+      "deepseek-chat",
+      "deepseek-v4.1-flash",
+      "gpt-4o-mini",
+      "claude-haiku-4-5",
+      "claude-3-5-haiku-20241022"
+    ].find(p => models.includes(p)) || models[0];
     document.getElementById("llmModel").value = preferred;
     syncLlmInputs();
   }
@@ -600,6 +609,13 @@ function fetchModels() {
   setAiBusy(true);
   setAiStatus("info", "⏳ 正在联网查询 API 可用模型列表...");
   AndroidBridge.fetchModels();
+}
+
+function probeWorkingModel() {
+  syncLlmInputs();
+  setAiBusy(true);
+  setAiStatus("info", "⏳ 正在自动探测可用对话模型（优先低价稳定模型）...");
+  AndroidBridge.probeWorkingModel(JSON.stringify(allFetchedModels || []));
 }
 
 function testConn() {
@@ -627,6 +643,22 @@ window.onModelsResult = function(jsonStr) {
     setAiStatus("ok", "✅ 查询成功：" + (res.count || 0) + " 个可用对话模型（" + res.latencyMs + "ms" + extra + "）" + note);
   } else {
     setAiStatus("error", "❌ 查询模型失败：" + (res.error || "未知错误"));
+  }
+};
+
+window.onProbeWorkingResult = function(jsonStr) {
+  setAiBusy(false);
+  const res = JSON.parse(jsonStr);
+  if (res.ok) {
+    if (res.model) {
+      document.getElementById("llmModel").value = res.model;
+      syncLlmInputs();
+    }
+    if (res.models && res.models.length) populateFetchedModels(res.models);
+    setAiStatus("ok", "✅ " + (res.message || ("已锁定可用模型：" + res.model)));
+  } else {
+    if (res.models && res.models.length) populateFetchedModels(res.models);
+    setAiStatus("error", "❌ 自动探测失败：" + (res.error || "未知错误"));
   }
 };
 

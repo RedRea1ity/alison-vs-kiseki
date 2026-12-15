@@ -658,6 +658,167 @@ def test_v130_auto_routing_tideverse_sanitization_and_non_chat_filtering(monkeyp
     assert len(called_urls) == 1  # Must not spam retries on 401 invalid token
 
 
+def test_v131_smartrouter_error_no_hang_and_find_working_model(monkeypatch):
+    import socket
+    import urllib.error
+    import urllib.request
+    from kiseki_core import fetch_models, find_working_model, test_generation
+
+    calls: list[str] = []
+
+    class _MockResp:
+        def __init__(self, body: str, content_type: str = "application/json") -> None:
+            self._buf = io.BytesIO(body.encode("utf-8"))
+            self.headers = {"Content-Type": content_type}
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def smart_relay_urlopen(req, timeout=15.0):
+        url = req.full_url
+        calls.append(url)
+        if url == "https://tideverse.cn/v1/models":
+            return _MockResp(
+                json.dumps(
+                    {
+                        "data": [
+                            {"id": "gemini-3.7-flash-high"},
+                            {"id": "gemini-3.7-flash"},
+                            {"id": "gemini-3-pro-preview"},
+                            {"id": "gemini-2.5-pro"},
+                            {"id": "gemini-2.5-flash"},
+                        ]
+                    }
+                )
+            )
+        if url == "https://tideverse.cn/v1/chat/completions":
+            body = json.loads(req.data.decode("utf-8"))
+            model = body.get("model", "")
+            if model == "gemini-3.7-flash":
+                raise urllib.error.HTTPError(
+                    url,
+                    503,
+                    "Service Unavailable",
+                    {},
+                    io.BytesIO(
+                        json.dumps(
+                            {"error": {"message": "smartrouter: no eligible automatic route（原因：超出此 Key 的价格上限）"}}
+                        ).encode("utf-8")
+                    ),
+                )
+            if model == "gemini-3.7-flash-high":
+                raise urllib.error.HTTPError(
+                    url,
+                    404,
+                    "Not Found",
+                    {},
+                    io.BytesIO(
+                        json.dumps(
+                            {"error": {"message": "本站当前不提供模型 gemini-3.7-flash-high（可能已下线）"}}
+                        ).encode("utf-8")
+                    ),
+                )
+            if model == "gemini-2.5-pro":
+                raise socket.timeout("timed out")
+            if model == "gemini-2.5-flash":
+                return _MockResp(
+                    json.dumps({"choices": [{"message": {"content": "呵呵……台面下的安排已经就绪。"}}]})
+                )
+        raise AssertionError(f"Unexpected fallback request made: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", smart_relay_urlopen)
+
+    # 1. Price cap 503 must stop on first attempt (no 3x retry & no masking) + show hint
+    calls.clear()
+    gt_cap = test_generation(
+        "你好",
+        base_url="https://tideverse.cn/v1",
+        api_key="sk-tide",
+        model="gemini-3.7-flash",
+        provider="auto",
+    )
+    assert gt_cap.ok is False
+    assert len(calls) == 1
+    assert "价格上限" in (gt_cap.error or "")
+    assert "💡" in (gt_cap.error or "")
+
+    # 2. Retired model 404 must stop on first attempt + show hint
+    calls.clear()
+    gt_404 = test_generation(
+        "你好",
+        base_url="https://tideverse.cn/v1",
+        api_key="sk-tide",
+        model="gemini-3.7-flash-high",
+        provider="auto",
+    )
+    assert gt_404.ok is False
+    assert len(calls) == 1
+    assert "不提供模型" in (gt_404.error or "")
+    assert "💡" in (gt_404.error or "")
+
+    # 3. Timeout must stop on first attempt (no 60s 3x hang)
+    calls.clear()
+    gt_to = test_generation(
+        "你好",
+        base_url="https://tideverse.cn/v1",
+        api_key="sk-tide",
+        model="gemini-2.5-pro",
+        provider="auto",
+    )
+    assert gt_to.ok is False
+    assert len(calls) == 1
+
+    # 4. TideVerse single-family Gemini list attaches product-group/tier source_note
+    ml = fetch_models(base_url="https://tideverse.cn/v1", api_key="sk-tide", provider="auto")
+    assert ml.ok is True
+    assert "产品分组" in ml.source_note
+
+    # 5. find_working_model prioritizes gemini-2.5-flash or skips failing models
+    probe = find_working_model(
+        base_url="https://tideverse.cn/v1",
+        api_key="sk-tide",
+        provider="auto",
+        models=["gemini-3.7-flash-high", "gemini-3.7-flash", "gemini-2.5-flash"],
+    )
+    assert probe.ok is True
+    assert probe.model == "gemini-2.5-flash"
+    assert probe.route_used == "auto->openai"
+    assert probe.tested_count == 1
+
+    # Also verify skipping when prioritized model itself fails (e.g. if gemini-2.5-flash is absent)
+    def skip_first_urlopen(req, timeout=15.0):
+        url = req.full_url
+        if url.endswith("/chat/completions"):
+            m = json.loads(req.data.decode("utf-8")).get("model")
+            if m == "gemini-3.7-flash":
+                raise urllib.error.HTTPError(
+                    url,
+                    503,
+                    "Service Unavailable",
+                    {},
+                    io.BytesIO(json.dumps({"error": {"message": "smartrouter: 超出此 Key 的价格上限"}}).encode("utf-8")),
+                )
+            if m == "gemini-2.5-flash":
+                return _MockResp(json.dumps({"choices": [{"message": {"content": "真相在台面下。"}}]}))
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", skip_first_urlopen)
+    probe2 = find_working_model(
+        base_url="https://tideverse.cn/v1",
+        api_key="sk-tide",
+        provider="auto",
+        models=["gemini-3.7-flash", "gemini-2.5-flash"],
+    )
+    assert probe2.ok is True and probe2.model == "gemini-2.5-flash"
+
+
+
 
 
 

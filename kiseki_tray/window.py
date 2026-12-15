@@ -255,6 +255,7 @@ class ControlPanelWindow(QWidget):
     undo_clipboard_requested = Signal()
     llm_sandbox_requested = Signal(str)
     llm_fetch_models_requested = Signal()
+    llm_probe_working_requested = Signal()
     llm_test_connection_requested = Signal()
     llm_test_generation_requested = Signal(str)
     check_update_requested = Signal()
@@ -511,12 +512,15 @@ class ControlPanelWindow(QWidget):
         llm_btns.setSpacing(6)
         self._test_conn_btn = QPushButton("🔌 连通性测试", llm_card)
         self._test_conn_btn.clicked.connect(self._on_test_conn)
+        self._probe_working_btn = QPushButton("🎯 自动挑可用模型", llm_card)
+        self._probe_working_btn.clicked.connect(self._on_probe_working)
         self._test_gen_btn = QPushButton("🧪 生成测试", llm_card)
         self._test_gen_btn.setObjectName("AccentBtn")
         self._test_gen_btn.clicked.connect(self._on_test_gen)
         save_llm_btn = QPushButton("💾 保存 AI 配置", llm_card)
         save_llm_btn.clicked.connect(self._on_save_llm)
         llm_btns.addWidget(self._test_conn_btn)
+        llm_btns.addWidget(self._probe_working_btn)
         llm_btns.addWidget(self._test_gen_btn)
         llm_btns.addStretch(1)
         llm_btns.addWidget(save_llm_btn)
@@ -707,9 +711,19 @@ class ControlPanelWindow(QWidget):
         self._llm_model_combo.clear()
         for m in models:
             self._llm_model_combo.addItem(m)
-        if models and (not current or is_non_chat_model(current)):
+        if models and (not current or is_non_chat_model(current) or current not in models):
             preferred = next(
-                (m for m in ("gemini-2.5-flash", "gpt-4o-mini", "deepseek-chat") if m in models),
+                (
+                    m
+                    for m in (
+                        "gemini-2.5-flash",
+                        "deepseek-chat",
+                        "deepseek-v4.1-flash",
+                        "gpt-4o-mini",
+                        "claude-haiku-4-5",
+                    )
+                    if m in models
+                ),
                 models[0],
             )
             idx = self._llm_model_combo.findText(preferred)
@@ -728,6 +742,7 @@ class ControlPanelWindow(QWidget):
 
     def set_llm_busy(self, busy: bool) -> None:
         self._fetch_models_btn.setEnabled(not busy)
+        self._probe_working_btn.setEnabled(not busy)
         self._test_conn_btn.setEnabled(not busy)
         self._test_gen_btn.setEnabled(not busy)
 
@@ -789,6 +804,12 @@ class ControlPanelWindow(QWidget):
         self.set_llm_busy(True)
         self.set_llm_status("info", "⏳ 正在联网查询可用模型列表...")
         self.llm_fetch_models_requested.emit()
+
+    def _on_probe_working(self) -> None:
+        self._sync_llm_inputs_to_config()
+        self.set_llm_busy(True)
+        self.set_llm_status("info", "⏳ 正在自动探测可用对话模型...")
+        self.llm_probe_working_requested.emit()
 
     def _on_test_conn(self) -> None:
         self._sync_llm_inputs_to_config()

@@ -18,12 +18,14 @@ from .config import (
 from .engine import KisekiEngine, KisekiResult, get_default_engine, is_already_kiseki, transform_text
 from .llm_client import (
     PROVIDER_PRESETS,
+    AutoProbeResult,
     ConnectionTestResult,
     GenerationTestResult,
     LLMClientError,
     ModelListResult,
     fetch_models,
     filter_chat_models,
+    find_working_model,
     is_non_chat_model,
     sanitize_base_url,
     test_connection,
@@ -43,6 +45,7 @@ from .updater import (
 )
 
 __all__ = [
+    "AutoProbeResult",
     "CURRENT_VERSION",
     "ConnectionTestResult",
     "DEFAULT_CONFIG_PATH",
@@ -71,6 +74,7 @@ __all__ = [
     "compare_versions",
     "fetch_models",
     "filter_chat_models",
+    "find_working_model",
     "get_app_dir",
     "get_default_engine",
     "get_resource_path",

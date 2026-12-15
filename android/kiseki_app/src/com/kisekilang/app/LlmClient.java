@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -146,6 +147,101 @@ public final class LlmClient {
         return chat;
     }
 
+    private static boolean isNonRetryableRouteError(Exception e) {
+        if (e == null) return false;
+        if (e instanceof SocketTimeoutException) return true;
+        if (e instanceof ApiException) {
+            int sc = ((ApiException) e).statusCode;
+            if (sc == 401 || sc == 402 || sc == 403 || sc == 429) return true;
+        }
+        String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+        String[] markers = {
+                "timed out", "timeout", "smartrouter", "价格上限", "不提供模型",
+                "已下线", "model_not_found", "insufficient_quota", "quota",
+                "balance", "余额", "rate limit", "limit exceeded"
+        };
+        for (String tok : markers) {
+            if (msg.contains(tok)) return true;
+        }
+        return false;
+    }
+
+    private static String enrichRelayError(String message) {
+        String msg = (message == null || message.trim().isEmpty()) ? "请求失败" : message;
+        String low = msg.toLowerCase(Locale.ROOT);
+        if (msg.contains("价格上限") || low.contains("smartrouter")) {
+            if (!msg.contains("💡")) {
+                msg += "\n💡 提示：该模型超出当前中转站 Key 的档位/价格上限或无可用上游线路，请换选低价模型（如 gemini-2.5-flash），或点击「🎯 自动挑可用模型」；若需高档模型请在控制台创建 Pro/Max Key。";
+            }
+        } else if (msg.contains("不提供模型") || msg.contains("已下线") || low.contains("model_not_found")) {
+            if (!msg.contains("💡")) {
+                msg += "\n💡 提示：该模型在当前中转站已下线或不在当前 Key 绑定的产品分组内，请点击「🎯 自动挑可用模型」自动锁定可用模型。";
+            }
+        }
+        return msg;
+    }
+
+    private static List<String> rankProbeCandidates(List<String> models) {
+        Set<String> preferred = new LinkedHashSet<>();
+        Collections.addAll(preferred,
+                "gemini-2.5-flash", "deepseek-chat", "deepseek-v4.1-flash",
+                "gpt-4o-mini", "claude-haiku-4-5", "claude-3-5-haiku-20241022",
+                "qwen-plus", "glm-4-flash");
+
+        Set<String> unique = new LinkedHashSet<>();
+        if (models != null) {
+            for (String m : models) {
+                if (m != null && !m.trim().isEmpty() && !isNonChatModel(m)) {
+                    unique.add(m.trim());
+                }
+            }
+        }
+        List<String> ranked = new ArrayList<>(unique);
+        Collections.sort(ranked, (a, b) -> {
+            int sa = candidateBucket(a.toLowerCase(Locale.ROOT), preferred);
+            int sb = candidateBucket(b.toLowerCase(Locale.ROOT), preferred);
+            if (sa != sb) return Integer.compare(sa, sb);
+            return a.toLowerCase(Locale.ROOT).compareTo(b.toLowerCase(Locale.ROOT));
+        });
+        return ranked;
+    }
+
+    private static int candidateBucket(String low, Set<String> preferred) {
+        if (preferred.contains(low)) return 0;
+        boolean hasFast = low.contains("flash") || low.contains("mini") || low.contains("haiku");
+        boolean hasHeavy = low.contains("high") || low.contains("preview") || low.contains("thinking");
+        if (hasFast && !hasHeavy) return 1;
+        if (hasFast) return 2;
+        if (!hasHeavy && !low.contains("opus") && !low.contains("pro")) return 3;
+        return 4;
+    }
+
+    private static ModelsFetchResult applyTideverseHint(ModelsFetchResult res, String origin) {
+        if (res != null
+                && !res.models.isEmpty()
+                && res.sourceNote.isEmpty()
+                && origin != null
+                && origin.toLowerCase(Locale.ROOT).contains("tideverse.cn")) {
+            boolean allGemini = true;
+            boolean hasGen4 = false;
+            for (String m : res.models) {
+                String low = m.toLowerCase(Locale.ROOT);
+                if (!low.startsWith("gemini-")) allGemini = false;
+                if (low.contains("gemini-4")) hasGen4 = true;
+            }
+            if (allGemini && !hasGen4) {
+                return new ModelsFetchResult(
+                        res.models,
+                        res.filteredNonChat,
+                        res.latencyMs,
+                        res.endpoint,
+                        "潮汐宇宙单个 Key 仅返回所绑定「产品分组×档位」内的模型（Gemini 4 需 gemini:max 档位，Claude/GPT 需建对应分组 Key）"
+                );
+            }
+        }
+        return res;
+    }
+
     private static boolean isLocalUrl(String urlStr) {
         try {
             String host = new URL(sanitizeBaseUrl(urlStr, "https://api.openai.com/v1")).getHost().toLowerCase(Locale.ROOT);
@@ -279,7 +375,7 @@ public final class LlmClient {
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "KisekiLang-Android/1.3.0");
+            conn.setRequestProperty("User-Agent", "KisekiLang-Android/1.3.1");
             if (headers != null) {
                 for (Map.Entry<String, String> e : headers.entrySet()) {
                     conn.setRequestProperty(e.getKey(), e.getValue());
@@ -326,8 +422,23 @@ public final class LlmClient {
                 throw new ApiException(code, true,
                         "HTTP " + code + ": 接口返回了 HTML 网页而非 JSON（请检查 Base URL 是否缺少 /v1 或被防火墙拦截）");
             }
-            String snippet = raw.trim();
-            if (snippet.length() > 160) snippet = snippet.substring(0, 160);
+            String extracted = "";
+            try {
+                Object errParsed = new JSONTokener(raw.trim()).nextValue();
+                if (errParsed instanceof JSONObject) {
+                    JSONObject eo = (JSONObject) errParsed;
+                    JSONObject inner = eo.optJSONObject("error");
+                    if (inner != null) {
+                        extracted = inner.optString("message", "").trim();
+                    }
+                    if (extracted.isEmpty()) {
+                        extracted = eo.optString("message", "").trim();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            String snippet = !extracted.isEmpty() ? extracted : raw.trim();
+            if (snippet.length() > 220) snippet = snippet.substring(0, 220);
             throw new ApiException(code, false, "HTTP " + code + (snippet.isEmpty() ? "" : ": " + snippet));
         }
 
@@ -563,7 +674,10 @@ public final class LlmClient {
                 }
                 int[] dropped = new int[1];
                 List<String> chat = filterChatModels(raw, dropped);
-                return new ModelsFetchResult(chat, dropped[0], r.latencyMs, r.endpoint, "");
+                return applyTideverseHint(
+                        new ModelsFetchResult(chat, dropped[0], r.latencyMs, r.endpoint, ""),
+                        origin
+                );
             } catch (ApiException ae) {
                 lastApiErr = ae;
                 lastErr = ae;
@@ -620,7 +734,7 @@ public final class LlmClient {
             } catch (ApiException ae) {
                 if (ae.isHtml || ae.statusCode == 404 || ae.statusCode == 405 || ae.statusCode == 501) {
                     long start = System.currentTimeMillis();
-                    CompletionResult cr = callCompletionWithRoute("你好", cfg, "brushoff");
+                    CompletionResult cr = callCompletionWithRoute("你好", cfg, "brushoff", null, 20000);
                     long elapsed = System.currentTimeMillis() - start;
                     out.put("ok", true);
                     out.put("latencyMs", elapsed);
@@ -648,7 +762,7 @@ public final class LlmClient {
                 : sampleText.trim();
         long start = System.currentTimeMillis();
         try {
-            CompletionResult cr = callCompletionWithRoute(sample, cfg, cfg.scene);
+            CompletionResult cr = callCompletionWithRoute(sample, cfg, cfg.scene, null, 20000);
             long elapsed = System.currentTimeMillis() - start;
             out.put("ok", true);
             out.put("output", cr.text);
@@ -689,7 +803,7 @@ public final class LlmClient {
             return local;
         }
         try {
-            CompletionResult cr = callCompletionWithRoute(text, cfg, local.scene);
+            CompletionResult cr = callCompletionWithRoute(text, cfg, local.scene, null, 20000);
             return new KisekiEngine.KisekiResult(
                     text,
                     cr.text,
@@ -726,14 +840,103 @@ public final class LlmClient {
         }
     }
 
+    public static String findWorkingModelJson(KisekiPrefs cfg, String candidatesJson) {
+        JSONObject out = new JSONObject();
+        try {
+            List<String> candidateList = new ArrayList<>();
+            if (candidatesJson != null && !candidatesJson.trim().isEmpty()) {
+                try {
+                    JSONArray arr = new JSONArray(candidatesJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        String s = arr.optString(i, "").trim();
+                        if (!s.isEmpty()) candidateList.add(s);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (candidateList.isEmpty()) {
+                ModelsFetchResult fetched = fetchModelsInternal(cfg, null);
+                candidateList = fetched.models;
+            }
+            if (candidateList.isEmpty()) {
+                out.put("ok", false);
+                out.put("error", "未能获取到可用候选模型");
+                return out.toString();
+            }
+
+            List<String> ranked = rankProbeCandidates(candidateList);
+            if (ranked.isEmpty()) {
+                out.put("ok", false);
+                out.put("models", new JSONArray(candidateList));
+                out.put("error", "没有找到可用于文本对话的模型");
+                return out.toString();
+            }
+
+            int limit = Math.min(6, ranked.size());
+            List<String> skipped = new ArrayList<>();
+            for (int i = 0; i < limit; i++) {
+                String candidate = ranked.get(i);
+                long start = System.currentTimeMillis();
+                try {
+                    CompletionResult cr = callCompletionWithRoute("你好", cfg, "brushoff", candidate, 8000);
+                    long elapsed = System.currentTimeMillis() - start;
+                    String msg = "已自动锁定可用模型：" + candidate + "（" + elapsed + "ms · " + cr.routeUsed + "）";
+                    if (!skipped.isEmpty()) {
+                        msg += "，跳过 " + skipped.size() + " 个不可用/超价模型";
+                    }
+                    out.put("ok", true);
+                    out.put("model", candidate);
+                    out.put("routeUsed", cr.routeUsed);
+                    out.put("latencyMs", elapsed);
+                    out.put("testedCount", i + 1);
+                    out.put("skippedCount", skipped.size());
+                    out.put("models", new JSONArray(candidateList));
+                    out.put("message", msg);
+                    return out.toString();
+                } catch (Exception e) {
+                    if (e instanceof ApiException && ((ApiException) e).statusCode == 401) {
+                        out.put("ok", false);
+                        out.put("testedCount", i + 1);
+                        out.put("models", new JSONArray(candidateList));
+                        out.put("error", e.getMessage());
+                        return out.toString();
+                    }
+                    String firstLine = e.getMessage() == null ? "失败" : e.getMessage().split("\\r?\\n")[0];
+                    if (firstLine.length() > 70) firstLine = firstLine.substring(0, 70);
+                    skipped.add(candidate + ": " + firstLine);
+                }
+            }
+
+            StringBuilder summary = new StringBuilder();
+            for (int i = 0; i < Math.min(3, skipped.size()); i++) {
+                if (i > 0) summary.append(" | ");
+                summary.append(skipped.get(i));
+            }
+            out.put("ok", false);
+            out.put("testedCount", limit);
+            out.put("skippedCount", skipped.size());
+            out.put("models", new JSONArray(candidateList));
+            out.put("error", "已探测 " + limit + " 个候选模型均不可用：" + summary);
+            return out.toString();
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("error", e.getMessage() != null ? e.getMessage() : "自动探测失败");
+            } catch (Exception ignored) {
+            }
+            return out.toString();
+        }
+    }
+
     private static JSONObject postWithFallback(
             List<String> endpoints,
             Map<String, String> headers,
-            JSONObject payload) throws Exception {
+            JSONObject payload,
+            int timeoutMs) throws Exception {
         Exception lastErr = null;
         for (String ep : endpoints) {
             try {
-                HttpResult r = httpJson(ep, "POST", headers, payload, 20000);
+                HttpResult r = httpJson(ep, "POST", headers, payload, timeoutMs);
                 if (r.jsonRoot instanceof JSONObject) {
                     return (JSONObject) r.jsonRoot;
                 }
@@ -747,7 +950,7 @@ public final class LlmClient {
         throw new IllegalStateException("对话接口请求失败");
     }
 
-    private static String callOpenAiChat(String cleanBase, String key, String model, String userPrompt) throws Exception {
+    private static String callOpenAiChat(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
         JSONObject sysMsg = new JSONObject().put("role", "system").put("content", SYSTEM_PROMPT);
         JSONObject usrMsg = new JSONObject().put("role", "user").put("content", userPrompt);
         JSONObject payload = new JSONObject()
@@ -757,7 +960,7 @@ public final class LlmClient {
         Map<String, String> h = new LinkedHashMap<>();
         h.put("Content-Type", "application/json; charset=UTF-8");
         if (!key.isEmpty()) h.put("Authorization", "Bearer " + key);
-        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, "/chat/completions", "/v1"), h, payload);
+        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, "/chat/completions", "/v1"), h, payload, timeoutMs);
 
         JSONObject msg = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
         Object contentObj = msg.opt("content");
@@ -781,7 +984,7 @@ public final class LlmClient {
         return cleaned;
     }
 
-    private static String callOpenAiResponses(String cleanBase, String key, String model, String userPrompt) throws Exception {
+    private static String callOpenAiResponses(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
         JSONObject payload = new JSONObject()
                 .put("model", model)
                 .put("instructions", SYSTEM_PROMPT)
@@ -789,7 +992,7 @@ public final class LlmClient {
         Map<String, String> h = new LinkedHashMap<>();
         h.put("Content-Type", "application/json; charset=UTF-8");
         if (!key.isEmpty()) h.put("Authorization", "Bearer " + key);
-        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, "/responses", "/v1"), h, payload);
+        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, "/responses", "/v1"), h, payload, timeoutMs);
 
         String rawText = json.optString("output_text", "");
         if (rawText.isEmpty()) {
@@ -817,7 +1020,7 @@ public final class LlmClient {
         return cleaned;
     }
 
-    private static String callAnthropic(String cleanBase, String key, String model, String userPrompt) throws Exception {
+    private static String callAnthropic(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
         JSONObject payload = new JSONObject()
                 .put("model", model)
                 .put("max_tokens", 512)
@@ -831,7 +1034,7 @@ public final class LlmClient {
         if (!key.isEmpty() && !isOfficialAnthropic(cleanBase)) {
             h.put("Authorization", "Bearer " + key);
         }
-        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, "/messages", "/v1"), h, payload);
+        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, "/messages", "/v1"), h, payload, timeoutMs);
         JSONArray blocks = json.optJSONArray("content");
         StringBuilder out = new StringBuilder();
         if (blocks != null) {
@@ -848,7 +1051,7 @@ public final class LlmClient {
         return cleaned;
     }
 
-    private static String callGemini(String cleanBase, String key, String model, String userPrompt) throws Exception {
+    private static String callGemini(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
         String modelId = model.startsWith("models/") ? model.substring("models/".length()) : model;
         String leaf = "/models/" + URLEncoder.encode(modelId, "UTF-8") + ":generateContent";
         JSONObject payload = new JSONObject()
@@ -865,7 +1068,7 @@ public final class LlmClient {
                 h.put("Authorization", "Bearer " + key);
             }
         }
-        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, leaf, "/v1beta"), h, payload);
+        JSONObject json = postWithFallback(candidateEndpoints(cleanBase, leaf, "/v1beta"), h, payload, timeoutMs);
         JSONArray cands = json.getJSONArray("candidates");
         JSONArray parts = cands.getJSONObject(0).getJSONObject("content").getJSONArray("parts");
         StringBuilder out = new StringBuilder();
@@ -881,7 +1084,20 @@ public final class LlmClient {
         return cleaned;
     }
 
-    private static CompletionResult callCompletionWithRoute(String text, KisekiPrefs cfg, String resolvedScene) throws Exception {
+    private static Exception rethrowEnriched(Exception e) {
+        if (e instanceof ApiException) {
+            ApiException ae = (ApiException) e;
+            return new ApiException(ae.statusCode, ae.isHtml, enrichRelayError(ae.getMessage()));
+        }
+        return new IllegalStateException(enrichRelayError(e.getMessage()), e);
+    }
+
+    private static CompletionResult callCompletionWithRoute(
+            String text,
+            KisekiPrefs cfg,
+            String resolvedScene,
+            String overrideModel,
+            int timeoutMs) throws Exception {
         String provider = (cfg.llmProvider == null || cfg.llmProvider.isEmpty()) ? "auto" : cfg.llmProvider;
         String cleanBase = sanitizeBaseUrl(cfg.llmBaseUrl, "https://api.openai.com/v1");
         String key = cfg.llmApiKey == null ? "" : cfg.llmApiKey.trim();
@@ -891,7 +1107,8 @@ public final class LlmClient {
         if (key.isEmpty() && isLocalUrl(cleanBase)) {
             key = "ollama";
         }
-        String model = cfg.llmModel == null ? "" : cfg.llmModel.trim();
+        String rawModel = (overrideModel != null && !overrideModel.trim().isEmpty()) ? overrideModel : cfg.llmModel;
+        String model = rawModel == null ? "" : rawModel.trim();
         if (model.isEmpty()) {
             throw new IllegalStateException("未指定模型名称（可先点击“查询模型”）");
         }
@@ -908,41 +1125,50 @@ public final class LlmClient {
                 + "原句：\n" + text;
 
         if ("anthropic".equals(provider)) {
-            return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt), "anthropic");
+            try {
+                return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt, timeoutMs), "anthropic");
+            } catch (Exception e) {
+                throw rethrowEnriched(e);
+            }
         }
 
         if ("gemini".equals(provider)) {
             try {
-                return new CompletionResult(callGemini(cleanBase, key, model, userPrompt), "gemini");
-            } catch (ApiException ae) {
-                if (!isOfficialGoogle(cleanBase) && ae.statusCode != 401 && ae.statusCode != 403) {
-                    return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt), "openai_compat(fallback)");
+                return new CompletionResult(callGemini(cleanBase, key, model, userPrompt, timeoutMs), "gemini");
+            } catch (Exception e) {
+                if (!isOfficialGoogle(cleanBase) && !isNonRetryableRouteError(e)) {
+                    try {
+                        return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt, timeoutMs), "openai_compat(fallback)");
+                    } catch (Exception e2) {
+                        throw rethrowEnriched(e2);
+                    }
                 }
-                throw ae;
+                throw rethrowEnriched(e);
             }
         }
 
         if ("openai_compat".equals(provider)) {
             try {
-                return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt), "openai_compat");
-            } catch (ApiException ae) {
-                String msgLow = ae.getMessage() == null ? "" : ae.getMessage().toLowerCase(Locale.ROOT);
-                if (msgLow.contains("responses") || ae.statusCode == 404 || ae.statusCode == 405) {
+                return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt, timeoutMs), "openai_compat");
+            } catch (Exception e) {
+                String msgLow = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+                boolean status404Or405 = (e instanceof ApiException) && (((ApiException) e).statusCode == 404 || ((ApiException) e).statusCode == 405);
+                if (!isNonRetryableRouteError(e) && (msgLow.contains("responses") || status404Or405)) {
                     try {
-                        return new CompletionResult(callOpenAiResponses(cleanBase, key, model, userPrompt), "openai_responses");
+                        return new CompletionResult(callOpenAiResponses(cleanBase, key, model, userPrompt, timeoutMs), "openai_responses");
                     } catch (Exception ignored) {
                     }
                 }
-                throw ae;
+                throw rethrowEnriched(e);
             }
         }
 
         // Auto-Routing Mode ("auto")
         if (isOfficialAnthropic(cleanBase)) {
-            return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt), "auto->anthropic");
+            return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt, timeoutMs), "auto->anthropic");
         }
         if (isOfficialGoogle(cleanBase)) {
-            return new CompletionResult(callGemini(cleanBase, key, model, userPrompt), "auto->gemini");
+            return new CompletionResult(callGemini(cleanBase, key, model, userPrompt, timeoutMs), "auto->gemini");
         }
 
         String lowModel = model.toLowerCase(Locale.ROOT);
@@ -955,26 +1181,32 @@ public final class LlmClient {
         }
         routeOrder.add("responses");
 
+        Exception firstMeaningfulErr = null;
         Exception lastErr = null;
         for (String route : routeOrder) {
             try {
                 if ("openai".equals(route)) {
-                    return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt), "auto->openai");
+                    return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt, timeoutMs), "auto->openai");
                 } else if ("anthropic".equals(route)) {
-                    return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt), "auto->anthropic");
+                    return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt, timeoutMs), "auto->anthropic");
                 } else if ("gemini".equals(route)) {
-                    return new CompletionResult(callGemini(cleanBase, key, model, userPrompt), "auto->gemini");
+                    return new CompletionResult(callGemini(cleanBase, key, model, userPrompt, timeoutMs), "auto->gemini");
                 } else {
-                    return new CompletionResult(callOpenAiResponses(cleanBase, key, model, userPrompt), "auto->responses");
+                    return new CompletionResult(callOpenAiResponses(cleanBase, key, model, userPrompt, timeoutMs), "auto->responses");
                 }
-            } catch (ApiException ae) {
-                lastErr = ae;
-                if (ae.statusCode == 401) throw ae;
             } catch (Exception e) {
                 lastErr = e;
+                boolean isHtml = (e instanceof ApiException) && ((ApiException) e).isHtml;
+                if (firstMeaningfulErr == null && !isHtml) {
+                    firstMeaningfulErr = e;
+                }
+                if (isNonRetryableRouteError(e)) {
+                    throw rethrowEnriched(e);
+                }
             }
         }
-        if (lastErr != null) throw lastErr;
+        Exception finalErr = firstMeaningfulErr != null ? firstMeaningfulErr : lastErr;
+        if (finalErr != null) throw rethrowEnriched(finalErr);
         throw new IllegalStateException("自动路由所有协议均调用失败");
     }
 }

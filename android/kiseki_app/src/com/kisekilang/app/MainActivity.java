@@ -117,6 +117,12 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void probeWorkingModel(String candidatesJson) {
+            KisekiPrefs cfg = KisekiPrefs.load(MainActivity.this);
+            new Thread(() -> dispatchJs("onProbeWorkingResult", LlmClient.findWorkingModelJson(cfg, candidatesJson))).start();
+        }
+
+        @JavascriptInterface
         public void testConnection() {
             KisekiPrefs cfg = KisekiPrefs.load(MainActivity.this);
             new Thread(() -> dispatchJs("onConnTestResult", LlmClient.testConnectionJson(cfg))).start();

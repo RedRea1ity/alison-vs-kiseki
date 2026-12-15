@@ -219,6 +219,19 @@ class GenerationTestResult:
     error: str | None = None
 
 
+@dataclass
+class AutoProbeResult:
+    ok: bool
+    model: str = ""
+    route_used: str = ""
+    latency_ms: int = 0
+    tested_count: int = 0
+    models: list[str] = field(default_factory=list)
+    skipped_notes: list[str] = field(default_factory=list)
+    message: str = ""
+    error: str | None = None
+
+
 def is_non_chat_model(model_id: str) -> bool:
     """Return True if model_id is clearly an image/video/embedding/audio model."""
     low = (model_id or "").strip().lower()
@@ -234,6 +247,87 @@ def filter_chat_models(models: list[str]) -> tuple[list[str], int]:
     if not chat:
         return unique, 0
     return chat, len(unique) - len(chat)
+
+
+def _is_non_retryable_route_error(exc: LLMClientError) -> bool:
+    """Stop retrying alternative endpoints on auth/quota/price-cap/timeout/model-unavailable errors."""
+    if exc.status_code in (401, 402, 403, 429):
+        return True
+    low = str(exc).lower()
+    markers = (
+        "timed out",
+        "timeout",
+        "smartrouter",
+        "价格上限",
+        "不提供模型",
+        "已下线",
+        "model_not_found",
+        "insufficient_quota",
+        "quota",
+        "balance",
+        "余额",
+        "rate limit",
+        "limit exceeded",
+    )
+    return any(tok in low for tok in markers)
+
+
+def _enrich_relay_error(message: str) -> str:
+    msg = message or "请求失败"
+    if "价格上限" in msg or "smartrouter" in msg.lower():
+        if "💡" not in msg:
+            msg += "\n💡 提示：该模型超出当前中转站 Key 的档位/价格上限或无可用上游线路，请换选低价模型（如 gemini-2.5-flash），或点击「🎯 自动挑可用模型」；若需高档模型请在控制台创建 Pro/Max Key。"
+    elif any(k in msg for k in ("不提供模型", "已下线", "model_not_found")):
+        if "💡" not in msg:
+            msg += "\n💡 提示：该模型在当前中转站已下线或不在当前 Key 绑定的产品分组内，请点击「🎯 自动挑可用模型」自动锁定可用模型。"
+    return msg
+
+
+def _rank_probe_candidates(models: list[str]) -> list[str]:
+    """Rank chat models so affordable, stable flash/mini/haiku models are probed first."""
+    preferred_exact = {
+        "gemini-2.5-flash",
+        "deepseek-chat",
+        "deepseek-v4.1-flash",
+        "gpt-4o-mini",
+        "claude-haiku-4-5",
+        "claude-3-5-haiku-20241022",
+        "qwen-plus",
+        "glm-4-flash",
+    }
+    unique = sorted(set(m.strip() for m in models if m and m.strip() and not is_non_chat_model(m)))
+
+    def score(m: str) -> tuple[int, str]:
+        low = m.lower()
+        if low in preferred_exact:
+            return (0, low)
+        has_fast = any(tok in low for tok in ("flash", "mini", "haiku"))
+        has_heavy = any(tok in low for tok in ("high", "preview", "thinking"))
+        if has_fast and not has_heavy:
+            return (1, low)
+        if has_fast:
+            return (2, low)
+        if not has_heavy and not any(tok in low for tok in ("opus", "pro")):
+            return (3, low)
+        return (4, low)
+
+    return sorted(unique, key=score)
+
+
+def _apply_tideverse_hint(res: ModelListResult, origin: str) -> ModelListResult:
+    if (
+        res.ok
+        and res.models
+        and not res.source_note
+        and "tideverse.cn" in (origin or "").lower()
+    ):
+        lows = [m.lower() for m in res.models]
+        if all(m.startswith("gemini-") for m in lows) and not any("gemini-4" in m for m in lows):
+            res.source_note = (
+                "潮汐宇宙单个 Key 仅返回所绑定「产品分组×档位」内的模型"
+                "（如 Gemini 4 需 gemini:max 档位，Claude/GPT 需建对应分组 Key）"
+            )
+    return res
 
 
 def _is_local_url(base_url: str) -> bool:
@@ -331,7 +425,7 @@ def _http_json(
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req_headers = {
         "Accept": "application/json",
-        "User-Agent": "KisekiLang-Client/1.3.0",
+        "User-Agent": "KisekiLang-Client/1.3.1",
     }
     if headers:
         req_headers.update(headers)
@@ -357,8 +451,19 @@ def _http_json(
                 status_code=exc.code,
                 is_html=True,
             ) from exc
+        extracted = ""
+        try:
+            err_obj = json.loads(detail)
+            if isinstance(err_obj, dict):
+                if isinstance(err_obj.get("error"), dict):
+                    extracted = str(err_obj["error"].get("message") or "").strip()
+                elif err_obj.get("message"):
+                    extracted = str(err_obj.get("message") or "").strip()
+        except Exception:
+            pass
+        msg_body = (extracted or detail.strip())[:220] or str(exc.reason)
         raise LLMClientError(
-            f"HTTP {exc.code}: {detail[:180] or exc.reason}",
+            f"HTTP {exc.code}: {msg_body}",
             status_code=exc.code,
         ) from exc
     except urllib.error.URLError as exc:
@@ -603,12 +708,15 @@ def fetch_models(
                             source_note="已通过中转站 /api/pricing 自动路由目录获取可用对话模型",
                         )
                 chat_models, dropped = filter_chat_models(raw_models)
-                return ModelListResult(
-                    ok=True,
-                    models=chat_models,
-                    filtered_non_chat=dropped,
-                    latency_ms=ms,
-                    endpoint=endpoint,
+                return _apply_tideverse_hint(
+                    ModelListResult(
+                        ok=True,
+                        models=chat_models,
+                        filtered_non_chat=dropped,
+                        latency_ms=ms,
+                        endpoint=endpoint,
+                    ),
+                    origin,
                 )
             except LLMClientError as exc:
                 last_err = exc
@@ -859,25 +967,31 @@ def _transform_with_route(
 
     proto = provider or "auto"
     if proto == "anthropic":
-        return _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout), "anthropic"
+        try:
+            return _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout), "anthropic"
+        except LLMClientError as exc:
+            raise LLMClientError(_enrich_relay_error(str(exc)), status_code=exc.status_code, is_html=exc.is_html) from exc
     if proto == "gemini":
         try:
             return _call_gemini(clean_base, resolved_key, clean_model, user_prompt, timeout), "gemini"
         except LLMClientError as exc:
             # On third-party relays (like TideVerse), Gemini text models often route via OpenAI /v1/chat/completions
-            if not _is_official_google(clean_base) and exc.status_code not in (401, 403):
-                return _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_compat(fallback)"
-            raise
+            if not _is_official_google(clean_base) and not _is_non_retryable_route_error(exc):
+                try:
+                    return _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_compat(fallback)"
+                except LLMClientError as exc2:
+                    raise LLMClientError(_enrich_relay_error(str(exc2)), status_code=exc2.status_code, is_html=exc2.is_html) from exc2
+            raise LLMClientError(_enrich_relay_error(str(exc)), status_code=exc.status_code, is_html=exc.is_html) from exc
     if proto == "openai_compat":
         try:
             return _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_compat"
         except LLMClientError as exc:
-            if "responses" in str(exc).lower() or exc.status_code in (404, 405):
+            if not _is_non_retryable_route_error(exc) and ("responses" in str(exc).lower() or exc.status_code in (404, 405)):
                 try:
                     return _call_openai_responses(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_responses"
                 except LLMClientError:
                     pass
-            raise
+            raise LLMClientError(_enrich_relay_error(str(exc)), status_code=exc.status_code, is_html=exc.is_html) from exc
 
     # Auto-Routing Mode ("auto"): handles TideVerse, New-API, One-API, OpenRouter, & official hosts
     if _is_official_anthropic(clean_base):
@@ -893,16 +1007,29 @@ def _transform_with_route(
         routes.append(("auto->gemini", _call_gemini))
     routes.append(("auto->responses", _call_openai_responses))
 
+    first_meaningful_err: LLMClientError | None = None
     last_err: LLMClientError | None = None
     for route_name, fn in routes:
         try:
             return fn(clean_base, resolved_key, clean_model, user_prompt, timeout), route_name
         except LLMClientError as exc:
             last_err = exc
-            # Don't spam retries on clear invalid API key (401)
-            if exc.status_code == 401:
-                raise
-    raise last_err or LLMClientError("自动路由所有协议均调用失败")
+            if first_meaningful_err is None and not exc.is_html:
+                first_meaningful_err = exc
+            if _is_non_retryable_route_error(exc):
+                raise LLMClientError(
+                    _enrich_relay_error(str(exc)),
+                    status_code=exc.status_code,
+                    is_html=exc.is_html,
+                ) from exc
+    final_err = first_meaningful_err or last_err
+    if final_err is not None:
+        raise LLMClientError(
+            _enrich_relay_error(str(final_err)),
+            status_code=final_err.status_code,
+            is_html=final_err.is_html,
+        ) from final_err
+    raise LLMClientError("自动路由所有协议均调用失败")
 
 
 def transform_with_llm(
@@ -1035,6 +1162,81 @@ def test_generation(
             provider=provider,
             error=str(exc),
         )
+
+
+def find_working_model(
+    *,
+    base_url: str,
+    api_key: str,
+    provider: str = "auto",
+    models: list[str] | None = None,
+    timeout: float = 8.0,
+    max_probes: int = 6,
+) -> AutoProbeResult:
+    """Fetch (if needed), rank, and probe candidate chat models until one succeeds."""
+    candidate_list = [m.strip() for m in (models or []) if m and m.strip()]
+    if not candidate_list:
+        ml = fetch_models(
+            base_url=base_url,
+            api_key=api_key,
+            provider=provider,
+            timeout=min(12.0, max(float(timeout), 8.0)),
+        )
+        if not ml.ok or not ml.models:
+            return AutoProbeResult(ok=False, error=ml.error or "未能获取到可用候选模型")
+        candidate_list = ml.models
+
+    ranked = _rank_probe_candidates(candidate_list)
+    if not ranked:
+        return AutoProbeResult(ok=False, models=candidate_list, error="没有找到可用于文本对话的模型")
+
+    to_try = ranked[: max(1, int(max_probes))]
+    skipped: list[str] = []
+    for idx, m in enumerate(to_try, start=1):
+        start = time.perf_counter()
+        try:
+            _out, route = _transform_with_route(
+                "你好",
+                base_url=base_url,
+                api_key=api_key,
+                model=m,
+                provider=provider,
+                level="mild",
+                scene="brushoff",
+                timeout=timeout,
+            )
+            ms = int((time.perf_counter() - start) * 1000)
+            msg = f"已自动锁定可用模型：{m}（{ms}ms · {route}）"
+            if skipped:
+                msg += f"，跳过 {len(skipped)} 个不可用/超价模型"
+            return AutoProbeResult(
+                ok=True,
+                model=m,
+                route_used=route,
+                latency_ms=ms,
+                tested_count=idx,
+                models=candidate_list,
+                skipped_notes=skipped,
+                message=msg,
+            )
+        except LLMClientError as exc:
+            if exc.status_code == 401:
+                return AutoProbeResult(
+                    ok=False,
+                    tested_count=idx,
+                    models=candidate_list,
+                    error=str(exc),
+                )
+            short_reason = str(exc).splitlines()[0][:70]
+            skipped.append(f"{m}: {short_reason}")
+
+    return AutoProbeResult(
+        ok=False,
+        tested_count=len(to_try),
+        models=candidate_list,
+        skipped_notes=skipped,
+        error=f"已探测 {len(to_try)} 个候选模型均不可用：{' | '.join(skipped[:3])}",
+    )
 
 
 def transform_auto(
