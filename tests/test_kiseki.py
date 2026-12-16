@@ -818,6 +818,95 @@ def test_v131_smartrouter_error_no_hang_and_find_working_model(monkeypatch):
     assert probe2.ok is True and probe2.model == "gemini-2.5-flash"
 
 
+def test_v132_output_lang_zh_ja_and_anti_japanese_drift_guard(monkeypatch, tmp_path):
+    import urllib.request
+    from kiseki_core import count_japanese_kana, is_japanese_drift, test_generation
+
+    # 1. Kana counter and drift detector
+    assert count_japanese_kana("台面上不过如此，真相在台面下。") == 0
+    assert is_japanese_drift("台面上不过如此，真相在台面下。", allow_japanese=True) is False
+    # One short Japanese interjection + Chinese body must NOT trigger drift when allow_japanese=True
+    assert count_japanese_kana("なるほど……看来这几方终究还是凑到同一张桌子前了，真正在台面下推动的恐怕早另有其人。") == 4
+    assert is_japanese_drift("なるほど……看来这几方终究还是凑到同一张桌子前了，真正在台面下推动的恐怕早另有其人。", allow_japanese=True) is False
+    # Full Japanese drift MUST be detected
+    drifted_jp = "表向きはその案で進めるように見えるが、水面下ではすでにすべてが動いていたのだ。"
+    assert count_japanese_kana(drifted_jp) >= 20
+    assert is_japanese_drift(drifted_jp, allow_japanese=True) is True
+    assert is_japanese_drift("まさか……真相", allow_japanese=False) is True
+
+    # 2. Mocked LLM: test zh anti-drift repair pass & ja direct pass
+    payloads_seen: list[dict] = []
+
+    class _MockResp:
+        def __init__(self, body: dict) -> None:
+            self._buf = io.BytesIO(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+            self.headers = {"Content-Type": "application/json"}
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def lang_mock_urlopen(req, timeout=15.0):
+        body = json.loads(req.data.decode("utf-8"))
+        payloads_seen.append(body)
+        sys_msg = body["messages"][0]["content"]
+        if "错误地输出了日文" in sys_msg:
+            return _MockResp({"choices": [{"message": {"content": "呵呵……台面上看来是那般推进，可真正在台面下推动一切的，恐怕早就另有人在。"}}]})
+        if "英雄伝説" in sys_msg or "軌跡シリーズ" in sys_msg:
+            return _MockResp({"choices": [{"message": {"content": drifted_jp}}]})
+        # First zh call pretends to drift into Japanese on long input
+        return _MockResp({"choices": [{"message": {"content": drifted_jp}}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", lang_mock_urlopen)
+
+    # 2a) output_lang="zh" triggers automatic repair -> returns Chinese with +zh_guard
+    res_zh = test_generation(
+        "一段很长很长的需要改写的文案内容……",
+        base_url="https://mock.local/v1",
+        api_key="sk-test",
+        model="gemini-2.5-flash",
+        provider="auto",
+        output_lang="zh",
+    )
+    assert res_zh.ok is True
+    assert res_zh.route_used == "auto->openai+zh_guard"
+    assert count_japanese_kana(res_zh.output) == 0
+    assert "台面下" in res_zh.output
+    assert len(payloads_seen) == 2
+
+    # 2b) output_lang="ja" uses Japanese prompt & skips zh_guard in 1 call
+    payloads_seen.clear()
+    res_ja = test_generation(
+        "让产品部和工程部下周把方案定下来。",
+        base_url="https://mock.local/v1",
+        api_key="sk-test",
+        model="gemini-2.5-flash",
+        provider="auto",
+        output_lang="ja",
+    )
+    assert res_ja.ok is True
+    assert res_ja.route_used == "auto->openai"
+    assert res_ja.output == drifted_jp
+    assert len(payloads_seen) == 1
+    assert "英雄伝説" in payloads_seen[0]["messages"][0]["content"]
+
+    # 3. KisekiConfig persists llm_output_lang across save/load and clamps invalid values
+    cfg_file = tmp_path / "cfg_lang.json"
+    cfg = KisekiConfig(llm_output_lang="ja")
+    save_config(cfg, cfg_file)
+    loaded = load_config(cfg_file)
+    assert loaded.llm_output_lang == "ja"
+
+    cfg_bad = KisekiConfig(llm_output_lang="fr").normalized()
+    assert cfg_bad.llm_output_lang == "zh"
+
+
+
 
 
 

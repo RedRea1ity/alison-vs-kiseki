@@ -25,6 +25,7 @@ public final class KisekiPrefs {
     public boolean preserveChatTokens = true;
     public String engineMode = "local"; // "local" | "llm_with_fallback" | "llm_only"
     public String llmProvider = "auto"; // "auto" | "openai_compat" | "anthropic" | "gemini"
+    public String llmOutputLang = "zh"; // "zh" | "ja"
     public String llmBaseUrl = "https://api.openai.com/v1";
     public String llmApiKey = "";
     public String llmModel = "gpt-4o-mini";
@@ -73,6 +74,10 @@ public final class KisekiPrefs {
                 && !"gemini".equals(cfg.llmProvider)) {
             cfg.llmProvider = "auto";
         }
+        cfg.llmOutputLang = sp.getString("llm_output_lang", "zh");
+        if (!"zh".equals(cfg.llmOutputLang) && !"ja".equals(cfg.llmOutputLang)) {
+            cfg.llmOutputLang = "zh";
+        }
         cfg.llmBaseUrl = sp.getString("llm_base_url", "https://api.openai.com/v1");
         cfg.llmApiKey = sp.getString("llm_api_key", "");
         cfg.llmModel = sp.getString("llm_model", "gpt-4o-mini");
@@ -89,6 +94,7 @@ public final class KisekiPrefs {
                 .putBoolean("preserve_chat_tokens", preserveChatTokens)
                 .putString("engine_mode", engineMode)
                 .putString("llm_provider", llmProvider)
+                .putString("llm_output_lang", llmOutputLang)
                 .putString("llm_base_url", llmBaseUrl == null ? "https://api.openai.com/v1" : llmBaseUrl.trim())
                 .putString("llm_api_key", llmApiKey == null ? "" : llmApiKey.trim())
                 .putString("llm_model", llmModel == null ? "" : llmModel.trim())
@@ -105,6 +111,7 @@ public final class KisekiPrefs {
             obj.put("preserveChatTokens", preserveChatTokens);
             obj.put("engineMode", engineMode);
             obj.put("llmProvider", llmProvider);
+            obj.put("llmOutputLang", llmOutputLang);
             obj.put("llmBaseUrl", llmBaseUrl);
             obj.put("llmApiKey", llmApiKey);
             obj.put("llmModel", llmModel);
@@ -141,6 +148,12 @@ public final class KisekiPrefs {
                 String pr = obj.optString("llmProvider", llmProvider);
                 if ("auto".equals(pr) || "openai_compat".equals(pr) || "anthropic".equals(pr) || "gemini".equals(pr)) {
                     llmProvider = pr;
+                }
+            }
+            if (obj.has("llmOutputLang")) {
+                String lang = obj.optString("llmOutputLang", llmOutputLang);
+                if ("zh".equals(lang) || "ja".equals(lang)) {
+                    llmOutputLang = lang;
                 }
             }
             if (obj.has("llmBaseUrl")) llmBaseUrl = obj.optString("llmBaseUrl", llmBaseUrl).trim();

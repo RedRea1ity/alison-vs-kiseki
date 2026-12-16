@@ -99,6 +99,21 @@ body {
   color: var(--gold-bright);
 }
 .seg button:active { transform: scale(0.97); }
+.seg-2 {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px;
+  background: var(--surface-2); padding: 4px; border-radius: 10px;
+  border: 1px solid var(--border); margin-bottom: 10px;
+}
+.seg-2 button {
+  background: transparent; color: var(--muted); border: 1px solid transparent;
+  border-radius: 7px; padding: 7px 3px; font-size: 11.5px; font-weight: 600;
+  white-space: nowrap; transition: all 0.15s ease;
+}
+.seg-2 button.active {
+  background: var(--blue-soft); border-color: rgba(88, 166, 255, 0.55);
+  color: #a7d1ff;
+}
+.seg-2 button:active { transform: scale(0.97); }
 
 .scene-grid {
   display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px;
@@ -225,7 +240,7 @@ details[open] summary::after { content: "收起 ▴"; }
   <div class="header">
     <div class="title-wrap">
       <div class="title">KISEKI-LANG // 导力轨化终端</div>
-      <div class="subtitle">轨言轨语主线 · v1.3.1</div>
+      <div class="subtitle">轨言轨语主线 · v1.3.2</div>
     </div>
     <div class="header-right">
       <div id="modeBadge" class="badge">纯规则离线</div>
@@ -246,6 +261,12 @@ details[open] summary::after { content: "收起 ▴"; }
       <button data-em="local" onclick="setEngineMode('local')">纯规则离线</button>
       <button data-em="llm_with_fallback" onclick="setEngineMode('llm_with_fallback')">AI优先·降级</button>
       <button data-em="llm_only" onclick="setEngineMode('llm_only')">纯AI·不降级</button>
+    </div>
+
+    <div class="field-lbl"><span>AI 输出语言（纯AI / AI优先 · 中文防日漂 / 日文切换）</span></div>
+    <div class="seg-2" id="langSeg">
+      <button data-lang="zh" onclick="setOutputLang('zh')">🇨🇳 中文轨语（防日漂）</button>
+      <button data-lang="ja" onclick="setOutputLang('ja')">🇯🇵 日文轨语（纯日文）</button>
     </div>
 
     <div class="field-lbl"><span>轨化浓度与场景</span></div>
@@ -448,7 +469,7 @@ function loadCfg() {
   try {
     cfg = JSON.parse(AndroidBridge.getConfigJson());
   } catch (e) {
-    cfg = { level: "standard", scene: "auto", enableRollCall: true, allowJapanese: true, preserveChatTokens: true, engineMode: "local", llmProvider: "openai_compat", llmBaseUrl: "https://api.openai.com/v1", llmModel: "gpt-4o-mini", llmApiKey: "" };
+    cfg = { level: "standard", scene: "auto", enableRollCall: true, allowJapanese: true, preserveChatTokens: true, engineMode: "local", llmProvider: "auto", llmOutputLang: "zh", llmBaseUrl: "https://api.openai.com/v1", llmModel: "gpt-4o-mini", llmApiKey: "" };
   }
   renderCfg();
   refreshSandbox();
@@ -464,7 +485,16 @@ function renderCfg() {
   document.querySelectorAll("#engineSeg button").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.em === (cfg.engineMode || "local"));
   });
-  const badgeMap = { local: "纯规则离线", llm_with_fallback: "AI优先·降级", llm_only: "纯AI·不降级" };
+  const lang = cfg.llmOutputLang === "ja" ? "ja" : "zh";
+  document.querySelectorAll("#langSeg button").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.lang === lang);
+  });
+  const langTag = lang === "ja" ? "日文" : "中文";
+  const badgeMap = {
+    local: "纯规则离线",
+    llm_with_fallback: "AI优先·" + langTag,
+    llm_only: "纯AI·" + langTag
+  };
   document.getElementById("modeBadge").textContent = badgeMap[cfg.engineMode] || "纯规则离线";
   document.getElementById("chkRoll").checked = !!cfg.enableRollCall;
   document.getElementById("chkJp").checked = !!cfg.allowJapanese;
@@ -482,6 +512,10 @@ function persistAndRefresh() {
 }
 
 function setLevel(lvl) { cfg.level = lvl; persistAndRefresh(); }
+function setOutputLang(lang) {
+  cfg.llmOutputLang = lang === "ja" ? "ja" : "zh";
+  persistAndRefresh();
+}
 function setEngineMode(em) {
   cfg.engineMode = em;
   if (em !== "local") document.getElementById("aiDetails").open = true;

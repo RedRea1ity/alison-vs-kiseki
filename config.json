@@ -11,6 +11,7 @@
   "hotkey_undo": "Alt+Shift+R",
   "engine_mode": "local",
   "llm_provider": "auto",
+  "llm_output_lang": "zh",
   "llm_base_url": "https://api.openai.com/v1",
   "llm_api_key": "",
   "llm_model": "gpt-4o-mini",

@@ -120,6 +120,7 @@ class _LlmDiagWorker(QThread):
                 api_key=self._config.llm_api_key,
                 model=self._config.llm_model,
                 provider=self._config.llm_provider,
+                output_lang=self._config.llm_output_lang,
                 level=self._config.level,
                 scene=self._config.scene,
                 allow_japanese=self._config.allow_japanese,
@@ -328,6 +329,21 @@ class KisekiTrayApp(QObject):
             mode_group.addAction(act)
             mode_menu.addAction(act)
 
+        lang_menu = self._tray_menu.addMenu("🌐 AI 输出语言")
+        lang_group = QActionGroup(lang_menu)
+        lang_group.setExclusive(True)
+        for lang_id, lang_label in (
+            ("zh", "🇨🇳 中文轨语（防日文漂移）"),
+            ("ja", "🇯🇵 日文轨语（纯日文）"),
+        ):
+            act = QAction(lang_label, lang_menu, checkable=True)
+            act.setChecked(self.config.llm_output_lang == lang_id)
+            act.triggered.connect(
+                lambda _checked=False, lid=lang_id: self.set_output_lang(lid)
+            )
+            lang_group.addAction(act)
+            lang_menu.addAction(act)
+
         act_watch = QAction("👁 自动监控剪贴板 (高危整蛊)", self._tray_menu, checkable=True)
         act_watch.setChecked(self.config.auto_watch_clipboard)
         act_watch.triggered.connect(self._toggle_auto_watch)
@@ -378,6 +394,15 @@ class KisekiTrayApp(QObject):
         if mode_id not in ("local", "llm_with_fallback", "llm_only"):
             return
         self.config.engine_mode = mode_id
+        save_config(self.config)
+        self.panel.sync_from_config()
+        self._update_tray_icon(self._base_icon_mode())
+        self._rebuild_tray_menu()
+
+    def set_output_lang(self, lang: str) -> None:
+        if lang not in ("zh", "ja"):
+            return
+        self.config.llm_output_lang = lang
         save_config(self.config)
         self.panel.sync_from_config()
         self._update_tray_icon(self._base_icon_mode())

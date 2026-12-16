@@ -17,7 +17,7 @@ from typing import Any
 
 from .config import KisekiConfig
 from .engine import KisekiEngine, KisekiResult
-from .presets import KISEKI_SYSTEM_PROMPT, LEVELS, SCENES
+from .presets import KISEKI_SYSTEM_PROMPT, KISEKI_SYSTEM_PROMPT_JA, LEVELS, SCENES
 
 PROVIDER_PRESETS: list[dict[str, str]] = [
     {
@@ -425,7 +425,7 @@ def _http_json(
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req_headers = {
         "Accept": "application/json",
-        "User-Agent": "KisekiLang-Client/1.3.1",
+        "User-Agent": "KisekiLang-Client/1.3.2",
     }
     if headers:
         req_headers.update(headers)
@@ -551,6 +551,42 @@ def _fetch_newapi_pricing_models(origin: str, timeout: float) -> tuple[list[str]
     return chat_models, ms, endpoint
 
 
+_KANA_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]")
+_REPAIR_ZH_SYSTEM_PROMPT = (
+    "你刚才错误地输出了日文！请将用户提供的这段轨言轨语完整改写为纯简体中文，"
+    "完整保留轨迹谜语人腔调、遮蔽、报菜名、原有信息以及所有 @提及/[表情]/Emoji/URL。"
+    "严禁保留任何日文句子或平假名/片假名！只输出最终简体中文结果。"
+)
+
+
+def count_japanese_kana(text: str) -> int:
+    """Count Japanese Hiragana + Katakana characters in text."""
+    return len(_KANA_RE.findall(text or ""))
+
+
+def is_japanese_drift(text: str, *, allow_japanese: bool = True) -> bool:
+    """Detect whether an LLM response drifted into full Japanese output."""
+    compact = re.sub(r"\s+", "", text or "")
+    if not compact:
+        return False
+    kana = count_japanese_kana(compact)
+    ratio = kana / len(compact)
+    if not allow_japanese:
+        return kana >= 6 or (kana >= 3 and ratio > 0.15)
+    return kana >= 18 or (kana >= 8 and ratio > 0.12)
+
+
+def _build_system_prompt(output_lang: str, allow_japanese: bool) -> str:
+    if output_lang == "ja":
+        return KISEKI_SYSTEM_PROMPT_JA
+    if not allow_japanese:
+        return (
+            KISEKI_SYSTEM_PROMPT
+            + "\n严格补充：本次已禁用日语感叹词，输出中严禁出现任何日文平假名或片假名，必须 100% 为纯简体中文。"
+        )
+    return KISEKI_SYSTEM_PROMPT
+
+
 def _build_user_prompt(
     text: str,
     *,
@@ -559,17 +595,36 @@ def _build_user_prompt(
     enable_roll_call: bool,
     allow_japanese: bool,
     preserve_chat_tokens: bool,
+    output_lang: str = "zh",
 ) -> str:
     level_name = str(LEVELS.get(level, LEVELS["standard"])["name"])
     scene_name = str(SCENES.get(scene, SCENES["auto"])["name"])
+    if output_lang == "ja":
+        return (
+            f"以下の文章を「軌跡シリーズ」風の日本語セリフ（軌言軌語）に書き換えてください：\n"
+            f"- 濃度レベル：{level_name}\n"
+            f"- シーン：{scene_name}\n"
+            f"- 複数勢力の列挙：{'有効（原文に登場する対象のみ）' if enable_roll_call else '無効'}\n"
+            f"- チャット記号（URL/@メンション/[絵文字]/Emoji）：{'そのまま保持' if preserve_chat_tokens else '自由'}\n\n"
+            f"原文：\n{text}\n\n"
+            f"【指示】必ず自然な日本語（軌跡シリーズ風の口調）のみで書き換えて出力してください。"
+        )
+    jp_rule = (
+        "仅可点缀极少量短词（如 まさか……），主体叙述与台词必须 100% 为简体中文"
+        if allow_japanese
+        else "严禁任何日文假名"
+    )
+    tail_ban = "" if allow_japanese else "且严禁包含任何日文假名！"
     return (
         f"请将以下原句改写为轨言轨语：\n"
+        f"- 输出语言：简体中文（全文主体必须为简体中文，严禁长段漂移成日文）\n"
         f"- 轨化等级：{level_name}\n"
         f"- 场景取向：{scene_name}\n"
         f"- 多方报菜名：{'开启（仅限原句出现的多方）' if enable_roll_call else '关闭'}\n"
-        f"- 允许少量日语感叹词（如 まさか…… / いや、）：{'允许' if allow_japanese else '禁用'}\n"
+        f"- 日语感叹词：{jp_rule}\n"
         f"- 聊天标记（URL/@提及/[表情]/Emoji）：{'原样保留' if preserve_chat_tokens else '可自由处理'}\n\n"
-        f"原句：\n{text}"
+        f"原句：\n{text}\n\n"
+        f"【重要提醒】无论原句多长，请严格使用简体中文输出改写后的轨言轨语，切勿输出整段日文！{tail_ban}"
     )
 
 
@@ -753,11 +808,12 @@ def _call_openai_chat(
     model: str,
     user_prompt: str,
     timeout: float,
+    system_prompt: str = KISEKI_SYSTEM_PROMPT,
 ) -> str:
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": KISEKI_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.85,
@@ -801,11 +857,12 @@ def _call_openai_responses(
     model: str,
     user_prompt: str,
     timeout: float,
+    system_prompt: str = KISEKI_SYSTEM_PROMPT,
 ) -> str:
     """Support newer OpenAI /v1/responses-only models (e.g. Codex / GPT-5+ on relays)."""
     payload = {
         "model": model,
-        "instructions": KISEKI_SYSTEM_PROMPT,
+        "instructions": system_prompt,
         "input": user_prompt,
     }
     headers = {"Content-Type": "application/json"}
@@ -848,11 +905,12 @@ def _call_anthropic(
     model: str,
     user_prompt: str,
     timeout: float,
+    system_prompt: str = KISEKI_SYSTEM_PROMPT,
 ) -> str:
     payload = {
         "model": model,
-        "max_tokens": 512,
-        "system": KISEKI_SYSTEM_PROMPT,
+        "max_tokens": 1024,
+        "system": system_prompt,
         "messages": [{"role": "user", "content": user_prompt}],
         "temperature": 0.85,
     }
@@ -890,11 +948,12 @@ def _call_gemini(
     model: str,
     user_prompt: str,
     timeout: float,
+    system_prompt: str = KISEKI_SYSTEM_PROMPT,
 ) -> str:
     model_id = model[len("models/") :] if model.startswith("models/") else model
     leaf = f"/models/{urllib.parse.quote(model_id, safe='')}:generateContent"
     payload = {
-        "systemInstruction": {"parts": [{"text": KISEKI_SYSTEM_PROMPT}]},
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
         "generationConfig": {"temperature": 0.85},
     }
@@ -928,6 +987,41 @@ def _call_gemini(
     return cleaned
 
 
+def _guard_zh_output(
+    out_text: str,
+    route_name: str,
+    call_fn: Any,
+    *,
+    clean_base: str,
+    resolved_key: str,
+    clean_model: str,
+    output_lang: str,
+    allow_japanese: bool,
+    timeout: float,
+) -> tuple[str, str]:
+    """If Chinese mode drifted into full Japanese on long passages, run 1 Chinese repair pass."""
+    if output_lang != "zh" or not is_japanese_drift(out_text, allow_japanese=allow_japanese):
+        return out_text, route_name
+    repair_user = (
+        "请将以下内容完整改写为纯简体中文（保留全部轨言轨语风格与聊天标记，严禁任何日文）：\n\n"
+        f"{out_text}"
+    )
+    try:
+        repaired = call_fn(
+            clean_base,
+            resolved_key,
+            clean_model,
+            repair_user,
+            timeout,
+            system_prompt=_REPAIR_ZH_SYSTEM_PROMPT,
+        )
+        if count_japanese_kana(repaired) < count_japanese_kana(out_text):
+            return repaired, f"{route_name}+zh_guard"
+    except LLMClientError:
+        pass
+    return out_text, route_name
+
+
 def _transform_with_route(
     text: str,
     *,
@@ -935,6 +1029,7 @@ def _transform_with_route(
     api_key: str,
     model: str,
     provider: str = "auto",
+    output_lang: str = "zh",
     level: str = "standard",
     scene: str = "auto",
     allow_japanese: bool = True,
@@ -956,6 +1051,8 @@ def _transform_with_route(
             f"当前所选模型「{clean_model}」属于绘图/视频/嵌入模型，无法用于文本改写，请换选对话模型（如 gemini-2.5-flash / deepseek / claude / gpt）。"
         )
 
+    lang = output_lang if output_lang in ("zh", "ja") else "zh"
+    sys_prompt = _build_system_prompt(lang, allow_japanese)
     user_prompt = _build_user_prompt(
         text,
         level=level,
@@ -963,41 +1060,62 @@ def _transform_with_route(
         enable_roll_call=enable_roll_call,
         allow_japanese=allow_japanese,
         preserve_chat_tokens=preserve_chat_tokens,
+        output_lang=lang,
     )
+
+    def finish(out_text: str, route_name: str, fn: Any) -> tuple[str, str]:
+        return _guard_zh_output(
+            out_text,
+            route_name,
+            fn,
+            clean_base=clean_base,
+            resolved_key=resolved_key,
+            clean_model=clean_model,
+            output_lang=lang,
+            allow_japanese=allow_japanese,
+            timeout=timeout,
+        )
 
     proto = provider or "auto"
     if proto == "anthropic":
         try:
-            return _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout), "anthropic"
+            out = _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+            return finish(out, "anthropic", _call_anthropic)
         except LLMClientError as exc:
             raise LLMClientError(_enrich_relay_error(str(exc)), status_code=exc.status_code, is_html=exc.is_html) from exc
     if proto == "gemini":
         try:
-            return _call_gemini(clean_base, resolved_key, clean_model, user_prompt, timeout), "gemini"
+            out = _call_gemini(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+            return finish(out, "gemini", _call_gemini)
         except LLMClientError as exc:
             # On third-party relays (like TideVerse), Gemini text models often route via OpenAI /v1/chat/completions
             if not _is_official_google(clean_base) and not _is_non_retryable_route_error(exc):
                 try:
-                    return _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_compat(fallback)"
+                    out = _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+                    return finish(out, "openai_compat(fallback)", _call_openai_chat)
                 except LLMClientError as exc2:
                     raise LLMClientError(_enrich_relay_error(str(exc2)), status_code=exc2.status_code, is_html=exc2.is_html) from exc2
             raise LLMClientError(_enrich_relay_error(str(exc)), status_code=exc.status_code, is_html=exc.is_html) from exc
     if proto == "openai_compat":
         try:
-            return _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_compat"
+            out = _call_openai_chat(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+            return finish(out, "openai_compat", _call_openai_chat)
         except LLMClientError as exc:
             if not _is_non_retryable_route_error(exc) and ("responses" in str(exc).lower() or exc.status_code in (404, 405)):
                 try:
-                    return _call_openai_responses(clean_base, resolved_key, clean_model, user_prompt, timeout), "openai_responses"
+                    out = _call_openai_responses(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+                    return finish(out, "openai_responses", _call_openai_responses)
                 except LLMClientError:
                     pass
             raise LLMClientError(_enrich_relay_error(str(exc)), status_code=exc.status_code, is_html=exc.is_html) from exc
 
     # Auto-Routing Mode ("auto"): handles TideVerse, New-API, One-API, OpenRouter, & official hosts
     if _is_official_anthropic(clean_base):
-        return _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout), "auto->anthropic"
+        out = _call_anthropic(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+        return finish(out, "auto->anthropic", _call_anthropic)
     if _is_official_google(clean_base):
-        return _call_gemini(clean_base, resolved_key, clean_model, user_prompt, timeout), "auto->gemini"
+        out = _call_gemini(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+        return finish(out, "auto->gemini", _call_gemini)
 
     low_model = clean_model.lower()
     routes: list[tuple[str, Any]] = [("auto->openai", _call_openai_chat)]
@@ -1011,7 +1129,8 @@ def _transform_with_route(
     last_err: LLMClientError | None = None
     for route_name, fn in routes:
         try:
-            return fn(clean_base, resolved_key, clean_model, user_prompt, timeout), route_name
+            out = fn(clean_base, resolved_key, clean_model, user_prompt, timeout, system_prompt=sys_prompt)
+            return finish(out, route_name, fn)
         except LLMClientError as exc:
             last_err = exc
             if first_meaningful_err is None and not exc.is_html:
@@ -1039,6 +1158,7 @@ def transform_with_llm(
     api_key: str,
     model: str,
     provider: str = "auto",
+    output_lang: str = "zh",
     level: str = "standard",
     scene: str = "auto",
     allow_japanese: bool = True,
@@ -1053,6 +1173,7 @@ def transform_with_llm(
         api_key=api_key,
         model=model,
         provider=provider,
+        output_lang=output_lang,
         level=level,
         scene=scene,
         allow_japanese=allow_japanese,
@@ -1118,6 +1239,7 @@ def test_generation(
     api_key: str,
     model: str,
     provider: str = "auto",
+    output_lang: str = "zh",
     level: str = "standard",
     scene: str = "auto",
     allow_japanese: bool = True,
@@ -1135,6 +1257,7 @@ def test_generation(
             api_key=api_key,
             model=model,
             provider=provider,
+            output_lang=output_lang,
             level=level,
             scene=scene,
             allow_japanese=allow_japanese,
@@ -1277,6 +1400,7 @@ def transform_auto(
             api_key=config.llm_api_key,
             model=config.llm_model,
             provider=config.llm_provider,
+            output_lang=config.llm_output_lang,
             level=config.level,
             scene=local_preview.scene if config.scene == "auto" else config.scene,
             allow_japanese=config.allow_japanese,

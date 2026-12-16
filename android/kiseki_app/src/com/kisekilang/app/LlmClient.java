@@ -42,7 +42,23 @@ public final class LlmClient {
             + "2. 仅当原句出现两方以上可点名的人或组织时，把原句自己的这几方列队报菜名，绝不向非轨迹场景硬塞轨迹阵营。\n"
             + "3. 定番台词/车轱辘否定/谜语收尾要错开轮换，禁止复读。\n"
             + "4. 保留原句中的 @提及、[表情]、Emoji 和 URL。\n"
-            + "5. 只输出改写结果，不要解释。";
+            + "5. 语言铁律（中文模式）：全文必须严格使用简体中文输出！绝对禁止在长文改写中翻译或漂移成整段日文；即使开启日语感叹词点缀，也仅限句首极少量（1~2处）短词，正文叙述与对白必须 100% 为简体中文。\n"
+            + "6. 只输出改写结果，不要解释。";
+
+    private static final String SYSTEM_PROMPT_JA =
+            "あなたは「英雄伝説 軌跡シリーズ」特有の謎めいた言い回し（軌言軌語 / kiseki-lang）に特化したリライト端末です。"
+            + "ユーザーが入力した文章（日本語・中国語・英語など）を、自然で重厚な日本語の軌跡シリーズ風フレーズに書き換えてください。\n"
+            + "ルール：\n"
+            + "1. 核心：明らかなことも「まだ真実が見えていない」かのように語り、正体が分かっている相手も「あのお方 / 例の人物」と伏せる。\n"
+            + "2. 固有名詞・組織名・出来事は「あのお方 / 表向きは / 水面下では / 例の計画 / あの件」などにぼかす。複数の勢力や人物が原文に並んでいる場合のみ、順番に名前を挙げて意味深に並べる。\n"
+            + "3. 「なるほど……」「表向きは……いや、正確には」「その必要はない」「真実はいつも水面下に」などの定番セリフを同じ表現の連続なく織り交ぜる。\n"
+            + "4. 原文の @メンション、[絵文字]、Emoji、URL はそのまま保持する。\n"
+            + "5. 全文を自然な日本語のみで出力すること。解説・注釈・前置きは一切書かないこと。";
+
+    private static final String SYSTEM_PROMPT_ZH_REPAIR =
+            "你刚才错误地输出了日文！请将用户提供的这段轨言轨语完整改写为纯简体中文，"
+            + "完整保留轨迹谜语人腔调、遮蔽、报菜名、原有信息以及所有 @提及/[表情]/Emoji/URL。"
+            + "严禁保留任何日文句子或平假名/片假名！只输出最终简体中文结果。";
 
     private static final Pattern THINK_RE = Pattern.compile("<think>.*?</think>", Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
     private static final Pattern VERSION_SUFFIX_RE = Pattern.compile(".*/v\\d+(?:beta\\d*)?$", Pattern.CASE_INSENSITIVE);
@@ -375,7 +391,7 @@ public final class LlmClient {
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "KisekiLang-Android/1.3.1");
+            conn.setRequestProperty("User-Agent", "KisekiLang-Android/1.3.2");
             if (headers != null) {
                 for (Map.Entry<String, String> e : headers.entrySet()) {
                     conn.setRequestProperty(e.getKey(), e.getValue());
@@ -950,8 +966,8 @@ public final class LlmClient {
         throw new IllegalStateException("对话接口请求失败");
     }
 
-    private static String callOpenAiChat(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
-        JSONObject sysMsg = new JSONObject().put("role", "system").put("content", SYSTEM_PROMPT);
+    private static String callOpenAiChat(String cleanBase, String key, String model, String systemPrompt, String userPrompt, int timeoutMs) throws Exception {
+        JSONObject sysMsg = new JSONObject().put("role", "system").put("content", systemPrompt);
         JSONObject usrMsg = new JSONObject().put("role", "user").put("content", userPrompt);
         JSONObject payload = new JSONObject()
                 .put("model", model)
@@ -984,10 +1000,10 @@ public final class LlmClient {
         return cleaned;
     }
 
-    private static String callOpenAiResponses(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
+    private static String callOpenAiResponses(String cleanBase, String key, String model, String systemPrompt, String userPrompt, int timeoutMs) throws Exception {
         JSONObject payload = new JSONObject()
                 .put("model", model)
-                .put("instructions", SYSTEM_PROMPT)
+                .put("instructions", systemPrompt)
                 .put("input", userPrompt);
         Map<String, String> h = new LinkedHashMap<>();
         h.put("Content-Type", "application/json; charset=UTF-8");
@@ -1020,11 +1036,11 @@ public final class LlmClient {
         return cleaned;
     }
 
-    private static String callAnthropic(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
+    private static String callAnthropic(String cleanBase, String key, String model, String systemPrompt, String userPrompt, int timeoutMs) throws Exception {
         JSONObject payload = new JSONObject()
                 .put("model", model)
-                .put("max_tokens", 512)
-                .put("system", SYSTEM_PROMPT)
+                .put("max_tokens", 1024)
+                .put("system", systemPrompt)
                 .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", userPrompt)))
                 .put("temperature", 0.85);
         Map<String, String> h = new LinkedHashMap<>();
@@ -1051,11 +1067,11 @@ public final class LlmClient {
         return cleaned;
     }
 
-    private static String callGemini(String cleanBase, String key, String model, String userPrompt, int timeoutMs) throws Exception {
+    private static String callGemini(String cleanBase, String key, String model, String systemPrompt, String userPrompt, int timeoutMs) throws Exception {
         String modelId = model.startsWith("models/") ? model.substring("models/".length()) : model;
         String leaf = "/models/" + URLEncoder.encode(modelId, "UTF-8") + ":generateContent";
         JSONObject payload = new JSONObject()
-                .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", SYSTEM_PROMPT))))
+                .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemPrompt))))
                 .put("contents", new JSONArray().put(new JSONObject()
                         .put("role", "user")
                         .put("parts", new JSONArray().put(new JSONObject().put("text", userPrompt)))))
@@ -1084,6 +1100,95 @@ public final class LlmClient {
         return cleaned;
     }
 
+    public static int countJapaneseKana(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if ((ch >= '\u3040' && ch <= '\u309F') || (ch >= '\u30A0' && ch <= '\u30FF')) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public static boolean isJapaneseDrift(String text, boolean allowJapanese) {
+        if (text == null) return false;
+        String compact = text.replaceAll("\\s+", "");
+        if (compact.isEmpty()) return false;
+        int kana = countJapaneseKana(compact);
+        double ratio = (double) kana / compact.length();
+        if (!allowJapanese) {
+            return kana >= 6 || (kana >= 3 && ratio > 0.15);
+        }
+        return kana >= 18 || (kana >= 8 && ratio > 0.12);
+    }
+
+    private static String buildSystemPrompt(String outputLang, boolean allowJapanese) {
+        if ("ja".equals(outputLang)) {
+            return SYSTEM_PROMPT_JA;
+        }
+        if (!allowJapanese) {
+            return SYSTEM_PROMPT
+                    + "\n严格补充：本次已禁用日语感叹词，输出中严禁出现任何日文平假名或片假名，必须 100% 为纯简体中文。";
+        }
+        return SYSTEM_PROMPT;
+    }
+
+    private static String buildUserPrompt(String text, KisekiPrefs cfg, String resolvedScene, String outputLang) {
+        if ("ja".equals(outputLang)) {
+            return "以下の文章を「軌跡シリーズ」風の日本語セリフ（軌言軌語）に書き換えてください：\n"
+                    + "- 濃度レベル：" + cfg.level + "\n"
+                    + "- シーン：" + resolvedScene + "\n"
+                    + "- 複数勢力の列挙：" + (cfg.enableRollCall ? "有効（原文に登場する対象のみ）" : "無効") + "\n\n"
+                    + "原文：\n" + text + "\n\n"
+                    + "【指示】必ず自然な日本語（軌跡シリーズ風の口調）のみで書き換えて出力してください。";
+        }
+        String jpRule = cfg.allowJapanese
+                ? "仅可点缀极少量短词（如 まさか……），主体叙述与台词必须 100% 为简体中文"
+                : "严禁任何日文假名";
+        String tailBan = cfg.allowJapanese ? "" : "且严禁包含任何日文假名！";
+        return "请将以下原句改写为轨言轨语：\n"
+                + "- 输出语言：简体中文（全文主体必须为简体中文，严禁长段漂移成日文）\n"
+                + "- 等级：" + cfg.level + "\n"
+                + "- 场景：" + resolvedScene + "\n"
+                + "- 多方报菜名：" + (cfg.enableRollCall ? "开启（仅原句多方）" : "关闭") + "\n"
+                + "- 日语感叹词：" + jpRule + "\n\n"
+                + "原句：\n" + text + "\n\n"
+                + "【重要提醒】无论原句多长，请严格使用简体中文输出改写后的轨言轨语，切勿输出整段日文！" + tailBan;
+    }
+
+    private static String invokeRouteFn(
+            String fnKey, String cleanBase, String key, String model,
+            String systemPrompt, String userPrompt, int timeoutMs) throws Exception {
+        if ("anthropic".equals(fnKey)) {
+            return callAnthropic(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+        } else if ("gemini".equals(fnKey)) {
+            return callGemini(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+        } else if ("responses".equals(fnKey)) {
+            return callOpenAiResponses(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+        }
+        return callOpenAiChat(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+    }
+
+    private static CompletionResult guardZhOutput(
+            String outText, String routeLabel, String fnKey,
+            String cleanBase, String key, String model,
+            String outputLang, boolean allowJapanese, int timeoutMs) {
+        if (!"zh".equals(outputLang) || !isJapaneseDrift(outText, allowJapanese)) {
+            return new CompletionResult(outText, routeLabel);
+        }
+        String repairPrompt = "请将以下内容完整改写为纯简体中文（保留全部轨言轨语风格与聊天标记，严禁任何日文）：\n\n" + outText;
+        try {
+            String repaired = invokeRouteFn(fnKey, cleanBase, key, model, SYSTEM_PROMPT_ZH_REPAIR, repairPrompt, timeoutMs);
+            if (countJapaneseKana(repaired) < countJapaneseKana(outText)) {
+                return new CompletionResult(repaired, routeLabel + "+zh_guard");
+            }
+        } catch (Exception ignored) {
+        }
+        return new CompletionResult(outText, routeLabel);
+    }
+
     private static Exception rethrowEnriched(Exception e) {
         if (e instanceof ApiException) {
             ApiException ae = (ApiException) e;
@@ -1099,6 +1204,7 @@ public final class LlmClient {
             String overrideModel,
             int timeoutMs) throws Exception {
         String provider = (cfg.llmProvider == null || cfg.llmProvider.isEmpty()) ? "auto" : cfg.llmProvider;
+        String outputLang = "ja".equals(cfg.llmOutputLang) ? "ja" : "zh";
         String cleanBase = sanitizeBaseUrl(cfg.llmBaseUrl, "https://api.openai.com/v1");
         String key = cfg.llmApiKey == null ? "" : cfg.llmApiKey.trim();
         if (key.isEmpty() && !isLocalUrl(cleanBase)) {
@@ -1117,16 +1223,13 @@ public final class LlmClient {
                     "当前所选模型「" + model + "」属于绘图/视频/嵌入模型，无法用于文本改写，请换选对话模型（如 gemini-2.5-flash / deepseek / claude / gpt）。");
         }
 
-        String userPrompt = "请将以下原句改写为轨言轨语：\n"
-                + "- 等级：" + cfg.level + "\n"
-                + "- 场景：" + resolvedScene + "\n"
-                + "- 多方报菜名：" + (cfg.enableRollCall ? "开启（仅原句多方）" : "关闭") + "\n"
-                + "- 允许日语感叹词：" + (cfg.allowJapanese ? "允许" : "禁用") + "\n\n"
-                + "原句：\n" + text;
+        String systemPrompt = buildSystemPrompt(outputLang, cfg.allowJapanese);
+        String userPrompt = buildUserPrompt(text, cfg, resolvedScene, outputLang);
 
         if ("anthropic".equals(provider)) {
             try {
-                return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt, timeoutMs), "anthropic");
+                String out = callAnthropic(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+                return guardZhOutput(out, "anthropic", "anthropic", cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
             } catch (Exception e) {
                 throw rethrowEnriched(e);
             }
@@ -1134,11 +1237,13 @@ public final class LlmClient {
 
         if ("gemini".equals(provider)) {
             try {
-                return new CompletionResult(callGemini(cleanBase, key, model, userPrompt, timeoutMs), "gemini");
+                String out = callGemini(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+                return guardZhOutput(out, "gemini", "gemini", cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
             } catch (Exception e) {
                 if (!isOfficialGoogle(cleanBase) && !isNonRetryableRouteError(e)) {
                     try {
-                        return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt, timeoutMs), "openai_compat(fallback)");
+                        String out = callOpenAiChat(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+                        return guardZhOutput(out, "openai_compat(fallback)", "openai", cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
                     } catch (Exception e2) {
                         throw rethrowEnriched(e2);
                     }
@@ -1149,13 +1254,15 @@ public final class LlmClient {
 
         if ("openai_compat".equals(provider)) {
             try {
-                return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt, timeoutMs), "openai_compat");
+                String out = callOpenAiChat(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+                return guardZhOutput(out, "openai_compat", "openai", cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
             } catch (Exception e) {
                 String msgLow = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
                 boolean status404Or405 = (e instanceof ApiException) && (((ApiException) e).statusCode == 404 || ((ApiException) e).statusCode == 405);
                 if (!isNonRetryableRouteError(e) && (msgLow.contains("responses") || status404Or405)) {
                     try {
-                        return new CompletionResult(callOpenAiResponses(cleanBase, key, model, userPrompt, timeoutMs), "openai_responses");
+                        String out = callOpenAiResponses(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+                        return guardZhOutput(out, "openai_responses", "responses", cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
                     } catch (Exception ignored) {
                     }
                 }
@@ -1165,10 +1272,12 @@ public final class LlmClient {
 
         // Auto-Routing Mode ("auto")
         if (isOfficialAnthropic(cleanBase)) {
-            return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt, timeoutMs), "auto->anthropic");
+            String out = callAnthropic(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+            return guardZhOutput(out, "auto->anthropic", "anthropic", cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
         }
         if (isOfficialGoogle(cleanBase)) {
-            return new CompletionResult(callGemini(cleanBase, key, model, userPrompt, timeoutMs), "auto->gemini");
+            String out = callGemini(cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+            return guardZhOutput(out, "auto->gemini", "gemini", cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
         }
 
         String lowModel = model.toLowerCase(Locale.ROOT);
@@ -1185,15 +1294,8 @@ public final class LlmClient {
         Exception lastErr = null;
         for (String route : routeOrder) {
             try {
-                if ("openai".equals(route)) {
-                    return new CompletionResult(callOpenAiChat(cleanBase, key, model, userPrompt, timeoutMs), "auto->openai");
-                } else if ("anthropic".equals(route)) {
-                    return new CompletionResult(callAnthropic(cleanBase, key, model, userPrompt, timeoutMs), "auto->anthropic");
-                } else if ("gemini".equals(route)) {
-                    return new CompletionResult(callGemini(cleanBase, key, model, userPrompt, timeoutMs), "auto->gemini");
-                } else {
-                    return new CompletionResult(callOpenAiResponses(cleanBase, key, model, userPrompt, timeoutMs), "auto->responses");
-                }
+                String out = invokeRouteFn(route, cleanBase, key, model, systemPrompt, userPrompt, timeoutMs);
+                return guardZhOutput(out, "auto->" + route, route, cleanBase, key, model, outputLang, cfg.allowJapanese, timeoutMs);
             } catch (Exception e) {
                 lastErr = e;
                 boolean isHtml = (e instanceof ApiException) && ((ApiException) e).isHtml;

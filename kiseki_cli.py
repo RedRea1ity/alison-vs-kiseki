@@ -9,6 +9,7 @@ from pathlib import Path
 from kiseki_core import (
     ENGINE_MODES,
     LEVEL_ORDER,
+    LLM_OUTPUT_LANGS,
     LLM_PROTOCOLS,
     SCENE_ORDER,
     SCENES,
@@ -156,6 +157,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="AI 接口协议: auto | openai_compat | anthropic | gemini",
     )
     parser.add_argument(
+        "--lang",
+        choices=list(LLM_OUTPUT_LANGS),
+        default=None,
+        help="AI 输出语言: zh(中文轨语防日漂) | ja(纯日文轨语)",
+    )
+    parser.add_argument(
         "--list-models",
         action="store_true",
         help="联网查询当前配置 API 可用的模型列表",
@@ -199,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.allow_japanese = False
     if args.provider is not None:
         cfg.llm_provider = args.provider
+    if args.lang is not None:
+        cfg.llm_output_lang = args.lang
     if args.mode is not None:
         cfg.engine_mode = args.mode
     elif args.llm:
@@ -256,6 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             api_key=cfg.llm_api_key,
             model=cfg.llm_model,
             provider=cfg.llm_provider,
+            output_lang=cfg.llm_output_lang,
             level=cfg.level,
             scene=cfg.scene,
             allow_japanese=cfg.allow_japanese,

@@ -449,6 +449,20 @@ class ControlPanelWindow(QWidget):
         mode_row.addStretch(1)
         llm_layout.addLayout(mode_row)
 
+        lang_row = QHBoxLayout()
+        lang_lbl = QLabel("AI 输出语言:", llm_card)
+        lang_lbl.setProperty("class", "Muted")
+        lang_row.addWidget(lang_lbl)
+        self._lang_group = QButtonGroup(self)
+        self._radio_lang_zh = QRadioButton("🇨🇳 中文轨语（防日文漂移）", llm_card)
+        self._radio_lang_ja = QRadioButton("🇯🇵 日文轨语（纯日文）", llm_card)
+        for rb in (self._radio_lang_zh, self._radio_lang_ja):
+            self._lang_group.addButton(rb)
+            rb.toggled.connect(self._on_lang_toggled)
+            lang_row.addWidget(rb)
+        lang_row.addStretch(1)
+        llm_layout.addLayout(lang_row)
+
         llm_grid = QGridLayout()
         llm_grid.setSpacing(6)
 
@@ -601,10 +615,11 @@ class ControlPanelWindow(QWidget):
         root_layout.addWidget(scroll, 1)
 
     def update_engine_badge(self) -> None:
+        lang_tag = "日文" if self.config.llm_output_lang == "ja" else "中文"
         if self.config.engine_mode == "llm_only":
-            mode_tag = "纯 AI 模式"
+            mode_tag = f"纯 AI·{lang_tag}"
         elif self.config.engine_mode == "llm_with_fallback":
-            mode_tag = "AI优先+降级"
+            mode_tag = f"AI优先·{lang_tag}"
         else:
             mode_tag = "纯规则离线"
         self._engine_badge.setText(f"分词: {self.engine.backend_name} · {mode_tag}")
@@ -641,6 +656,11 @@ class ControlPanelWindow(QWidget):
                 self._radio_llm_fallback.setChecked(True)
             else:
                 self._radio_local.setChecked(True)
+
+            if self.config.llm_output_lang == "ja":
+                self._radio_lang_ja.setChecked(True)
+            else:
+                self._radio_lang_zh.setChecked(True)
 
             proto_idx = self._protocol_combo.findData(self.config.llm_provider)
             if proto_idx >= 0:
@@ -757,6 +777,12 @@ class ControlPanelWindow(QWidget):
             self.config.engine_mode = "local"
         self._commit_config()
 
+    def _on_lang_toggled(self) -> None:
+        if self._syncing:
+            return
+        self.config.llm_output_lang = "ja" if self._radio_lang_ja.isChecked() else "zh"
+        self._commit_config()
+
     def _on_preset_selected(self, index: int) -> None:
         if self._syncing:
             return
@@ -782,6 +808,7 @@ class ControlPanelWindow(QWidget):
 
     def _sync_llm_inputs_to_config(self) -> None:
         self.config.llm_provider = str(self._protocol_combo.currentData() or "auto")
+        self.config.llm_output_lang = "ja" if self._radio_lang_ja.isChecked() else "zh"
         self.config.llm_base_url = self._llm_url_edit.text().strip()
         self.config.llm_model = self._llm_model_combo.currentText().strip()
         self.config.llm_api_key = self._llm_key_edit.text().strip()
